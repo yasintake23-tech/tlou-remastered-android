@@ -761,6 +761,13 @@ void Scheduler::InitDriverProbe() {
     const char* env=std::getenv("TLOU_DRIVER_WAIT_PROFILE");
     driver_probe_enabled=count_lock_waits && env && env[0]=='1';
     if(!driver_probe_enabled)return;
+    if (XclipseMemory::Enabled()) {
+        const char* timestamps=std::getenv("GOW3_XCLIPSE_TIMESTAMPS");
+        if (!timestamps || timestamps[0]!='1') {
+            std::printf("Xclipse submit telemetry: aggregate only; timestamp queries disabled\n");
+            return;
+        }
+    }
     const auto physical=instance.GetPhysicalDevice();
     const auto features=physical.getFeatures2<vk::PhysicalDeviceFeatures2,vk::PhysicalDeviceVulkan12Features>();
     const auto families=physical.getQueueFamilyProperties();
@@ -981,7 +988,8 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     auto submit_result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
     const auto submit_end=std::chrono::steady_clock::now();
     const u64 driver_submit_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(submit_end-submit_start).count();
-    if (const double ms=driver_submit_ns/1e6; ms > 8.0) {
+    if (const double ms=driver_submit_ns/1e6; ms > 8.0 &&
+        (!XclipseMemory::Enabled() || (signal_value&63u)==0 || ms>=100.0)) {
         static u64 last_images = 0;
         const u64 images = Gow3Stats::images_registered.load(std::memory_order_relaxed);
         std::printf("Slow submit: %.1f ms in the driver (%u wait semaphores, %u signal); %llu images "

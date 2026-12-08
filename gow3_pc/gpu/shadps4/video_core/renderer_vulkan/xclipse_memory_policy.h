@@ -45,8 +45,34 @@ constexpr Level Classify(std::uint64_t images, Sample s) {
     if (images>=768*MiB || (s.valid && s.available<768*MiB)) return Level::Pressure;
     return Level::Normal;
 }
-constexpr std::size_t IdleChunks=64, WarmupPipelines=256, PipelineTarget=1200, PipelinePressureTarget=768;
-constexpr bool OldPipeline(std::uint64_t now,std::uint64_t last) {
-    return now>last && now-last>=256;
+constexpr std::size_t IdleChunks=64, WarmupPipelines=384, PipelineTarget=1536, PipelinePressureTarget=1200;
+constexpr std::size_t PipelineCriticalTarget=768;
+constexpr std::size_t PipelineLimit(Sample s) {
+    if (s.valid && s.available<384*MiB) return PipelineCriticalTarget;
+    if (s.valid && s.available<768*MiB) return PipelinePressureTarget;
+    return PipelineTarget;
+}
+constexpr std::size_t PipelineBatch(Sample s) {
+    return s.valid && s.available<384*MiB ? 64 : 16;
+}
+constexpr bool OldPipeline(std::uint64_t now,std::uint64_t last, Sample s={}) {
+    const auto age=s.valid && s.available<384*MiB ? 256ULL : 1024ULL;
+    return now>last && now-last>=age;
+}
+constexpr std::uint64_t TextureAge(Level level) {
+    return level==Level::Critical ? 48 : 384;
+}
+constexpr std::size_t TextureBatch(Level level) {
+    return level==Level::Critical ? 64 : 12;
+}
+constexpr bool AppendSlice(std::uint64_t& size,std::uint64_t bytes,
+                           std::uint64_t alignment,std::uint64_t& offset) {
+    constexpr std::uint64_t cap=16*MiB;
+    if (!alignment || !bytes || size>cap) return false;
+    const auto pad=(alignment-size%alignment)%alignment;
+    if (pad>cap-size || bytes>cap-size-pad) return false;
+    offset=size+pad;
+    size=offset+bytes;
+    return true;
 }
 } // namespace Vulkan::XclipseMemory

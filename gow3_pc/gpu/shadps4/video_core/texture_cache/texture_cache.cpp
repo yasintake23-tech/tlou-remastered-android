@@ -1947,6 +1947,12 @@ void TextureCache::GarbageCollectImages() {
     if (total_used_memory < trigger_gc_memory && !local_pressure) {
         return;
     }
+    // Critical physical/driver pressure bypasses this gate entirely.
+    static auto next_soft_gc=std::chrono::steady_clock::time_point{};
+    if (xclipse && !local_critical && total_used_memory<critical_gc_memory) {
+        if (memory_now<next_soft_gc) return;
+        next_soft_gc=memory_now+std::chrono::milliseconds(125);
+    }
     std::scoped_lock lock{mutex};
     bool pressured = false;
     bool aggresive = false;
@@ -1973,12 +1979,12 @@ void TextureCache::GarbageCollectImages() {
             ? (aggresive ? 4 : pressured ? 12 : 16)
             : (aggresive ? 160 : pressured ? 80 : 16);
         // GC ticks are submissions, not displayed frames.
-        if (xclipse && local_pressure) ticks_to_destroy=aggresive ? 48 : 128;
+        if (xclipse) ticks_to_destroy=Vulkan::XclipseMemory::TextureAge(aggresive?XMLevel::Critical:XMLevel::Pressure);
         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
         num_deletions = a6xx_early_gc
             ? (aggresive ? 96 : pressured ? 32 : 10)
             : (aggresive ? 40 : pressured ? 20 : 10);
-        if (xclipse && local_pressure) num_deletions=aggresive ? 64 : 24;
+        if (xclipse) num_deletions=Vulkan::XclipseMemory::TextureBatch(aggresive?XMLevel::Critical:XMLevel::Pressure);
     };
     const auto clean_up = [&](ImageId image_id) {
         if (num_deletions == 0) {
@@ -1987,7 +1993,7 @@ void TextureCache::GarbageCollectImages() {
         --num_deletions;
         auto& image = slot_images[image_id];
         // Never discard live GPU-authored contents for the new local budget.
-        if (xclipse && local_pressure &&
+        if (xclipse &&
             (True(image.flags & ImageFlagBits::GpuModified) ||
              image.binding.is_bound || image.binding.is_target)) return false;
         if (xclipse && local_pressure &&

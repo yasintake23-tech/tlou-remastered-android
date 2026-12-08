@@ -91,6 +91,10 @@ final class TlouDevicePolicy {
                 (driver!=null && !driver.isEmpty())) return "unchanged";
         env.put("GOW3_XCLIPSE_LOW_RAM","1");
         env.put("TLOU_WARMUP_LIMITED","1");
+        // Shared fast-core policy based on the allowed CPU topology.
+        env.put("TLOU_AOT_CORTEX_RENDER","1");
+        // Existing dependency-aware readbacks preserve parent/child ordering.
+        env.put("TLOU_SRT_DEP_BATCH","1");
         env.put("GOW3_ASYNC_SHADERS","0");
         env.put("GOW3_STAGING_IDLE_LIMIT_MB","16");
         env.put("GOW3_STAGING_IDLE_FRAMES","60");
@@ -100,7 +104,7 @@ final class TlouDevicePolicy {
             if(Integer.parseInt(env.getOrDefault("GOW3_FPS_LIMIT","60"))>30)
                 env.put("GOW3_FPS_LIMIT","30");
         } catch(NumberFormatException ignored) {}
-        return "xclipse-v4-stability";
+        return "xclipse-v5-adaptive";
     }
 
     static boolean isEightGiBClass(long totalMemBytes) {

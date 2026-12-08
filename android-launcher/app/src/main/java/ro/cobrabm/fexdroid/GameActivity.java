@@ -446,6 +446,9 @@ public final class GameActivity extends Activity {
             env.put("TLOU_DRIVER_WAIT_PROFILE","1");
             String driver=getSharedPreferences("tlou",MODE_PRIVATE).getString("driver_path", "");
             String xclipseProfile=TlouDevicePolicy.configureXclipse(env,totalRam,memoryRenderer,driver);
+            // Respect explicitly saved ADPF choices.
+            if ("xclipse-v5-adaptive".equals(xclipseProfile) &&
+                !PortSettings.prefs(this).contains("adpf")) env.put("GOW3_ADPF","1");
             RunLog.write(this,"Xclipse stability policy="+xclipseProfile);
             RunLog.write(this,PortSettings.experimentReport(this,env));
             if(!driver.isEmpty()) {

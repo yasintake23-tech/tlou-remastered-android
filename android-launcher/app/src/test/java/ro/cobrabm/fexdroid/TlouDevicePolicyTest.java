@@ -159,10 +159,12 @@ public final class TlouDevicePolicyTest {
         ok("unchanged".equals(TlouDevicePolicy.configureCortexPerformance(e,"Adreno 750")),
             "preserve Oryon policy even if renderer is misreported");
         e=env();e.put("GOW3_FPS_LIMIT","60");e.put("GOW3_VBLANK_HZ","60");
-        ok("xclipse-v4-stability".equals(TlouDevicePolicy.configureXclipse(
+        ok("xclipse-v5-adaptive".equals(TlouDevicePolicy.configureXclipse(
             e,8L<<30,"ANGLE ((Samsung Xclipse 540) on Vulkan)","")),"Xclipse profile");
         ok("1".equals(e.get("GOW3_XCLIPSE_LOW_RAM")) &&
             "0".equals(e.get("GOW3_ASYNC_SHADERS")) &&
+            "1".equals(e.get("TLOU_AOT_CORTEX_RENDER")) &&
+            "1".equals(e.get("TLOU_SRT_DEP_BATCH")) &&
             "30".equals(e.get("GOW3_FPS_LIMIT")) &&
             "60".equals(e.get("GOW3_VBLANK_HZ")),"safe pacing and shader policy");
         e=env();

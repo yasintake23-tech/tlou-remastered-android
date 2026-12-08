@@ -11,6 +11,7 @@
 #include "video_core/texture_cache/tile_manager.h"
 
 #include "video_core/host_shaders/xclipse_bc45_comp.h"
+#include "video_core/renderer_vulkan/xclipse_memory_policy.h"
 #include <atomic>
 #include <cstdlib>
 #include "video_core/host_shaders/tiling_macro_128_comp.h"
@@ -367,30 +368,47 @@ bool TileManager::UploadDecodedBC45(Image& image, const Buffer* input, u64 offse
         }
         bc45_pipeline=std::move(pipeline);
     }
+    // Independent mip dispatches write disjoint slices; one transfer after
+    // the chain uses the existing compute-to-copy barrier. Bound scratch.
+    u64 batch_size=0;
+    std::vector<u64> batch_offsets(plans.size());
+    bool batch=plans.size()>1;
+    for (std::size_t i=0; batch && i<plans.size(); ++i)
+        batch=Vulkan::XclipseMemory::AppendSlice(batch_size,plans[i].output_size,align,batch_offsets[i]);
+    Vulkan::StagingBufferRef combined{};
+    if (batch) combined=runtime.GetStagingPool().Request(batch_size,MemoryType::DeviceLocal,align);
+    std::vector<vk::BufferImageCopy> regions;
+    if (batch) regions.reserve(plans.size());
     scheduler.EndRendering();
+    if (batch) runtime.FlushBarriers();
+    std::size_t plan_index=0;
     for (auto& plan : plans) {
-        const auto output=runtime.GetStagingPool().Request(plan.output_size,
+        const auto output=batch ? combined : runtime.GetStagingPool().Request(plan.output_size,
                                                            MemoryType::DeviceLocal,align);
+        const u64 out_offset=output.offset+(batch?batch_offsets[plan_index]:0);
+        ++plan_index;
         const vk::DescriptorBufferInfo src{input->Handle(),plan.source_offset,plan.source_range};
-        const vk::DescriptorBufferInfo dst{output.buffer->Handle(),output.offset,plan.output_size};
+        const vk::DescriptorBufferInfo dst{output.buffer->Handle(),out_offset,plan.output_size};
         const vk::DescriptorBufferInfo params{
             stream_buffer.Handle(),
             stream_buffer.Copy(plan.params.data(),sizeof(plan.params),instance.UniformMinAlignment()),
             sizeof(plan.params)};
-        runtime.FlushBarriers();
+        if (!batch) runtime.FlushBarriers();
         RecordTilingDispatch(*bc45_pipeline,src,dst,params,(plan.params[7]+63)/64);
         runtime.AccessBuffer(input,plan.source_offset,plan.source_range,
                              vk::PipelineStageFlagBits2::eComputeShader,vk::AccessFlagBits2::eShaderRead);
-        runtime.AccessBuffer(output.buffer,output.offset,plan.output_size,
+        runtime.AccessBuffer(output.buffer,out_offset,plan.output_size,
                              vk::PipelineStageFlagBits2::eComputeShader,vk::AccessFlagBits2::eShaderWrite);
-        plan.copy.bufferOffset=output.offset;
-        runtime.UploadImage(&image,output.buffer,std::span{&plan.copy,1});
+        plan.copy.bufferOffset=out_offset;
+        if (batch) regions.push_back(plan.copy);
+        else runtime.UploadImage(&image,output.buffer,std::span{&plan.copy,1});
     }
+    if (batch) runtime.UploadImage(&image,combined.buffer,regions);
     static std::atomic<u64> count{0};
     const auto n=count.fetch_add(1,std::memory_order_relaxed)+1;
     if (n<=16 || n%128==0)
-        LOG_WARNING(Render_Vulkan,"Xclipse BC45 GPU upload count={} channels={} mips={}",
-                 n,channels,plans.size());
+        LOG_WARNING(Render_Vulkan,"Xclipse BC45 GPU upload count={} channels={} mips={} batched={}",
+                 n,channels,plans.size(),batch);
     return true;
 #else
     return false;

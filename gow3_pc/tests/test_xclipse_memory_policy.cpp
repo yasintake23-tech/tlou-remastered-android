@@ -10,6 +10,17 @@ int main() {
     assert(Classify(0,{383*MiB,0,true})==Level::Critical);
     assert(Classify(0,{0,0,false})==Level::Normal);
     assert(IdleChunks*128*1024==8*MiB);
-    assert(!OldPipeline(100,101) && !OldPipeline(255,0) && OldPipeline(256,0));
-    assert(!OldPipeline(1000,900) && OldPipeline(1000,744));
+    assert(!OldPipeline(100,101) && !OldPipeline(1023,0) && OldPipeline(1024,0));
+    assert(!OldPipeline(1000,744) && OldPipeline(1000,744,{383*MiB,0,true}));
+    assert(PipelineLimit({})==1536 && PipelineLimit({600*MiB,0,true})==1200);
+    assert(PipelineLimit({383*MiB,0,true})==768);
+    assert(PipelineBatch({600*MiB,0,true})==16 && PipelineBatch({383*MiB,0,true})==64);
+    assert(TextureAge(Level::Pressure)>TextureAge(Level::Critical));
+    assert(TextureBatch(Level::Pressure)<TextureBatch(Level::Critical));
+    std::uint64_t size=0,offset=0;
+    assert(AppendSlice(size,13,16,offset) && offset==0 && size==13);
+    assert(AppendSlice(size,5,16,offset) && offset==16 && size==21);
+    assert(!AppendSlice(size,16*MiB,16,offset) && size==21);
+    assert(!AppendSlice(size,1,0,offset));
+    assert(!AppendSlice(size,0,16,offset));
 }

@@ -1213,9 +1213,10 @@ bool PipelineCache::XclipseTrimDue() {
     static auto next=std::chrono::steady_clock::time_point{};
     const auto now=std::chrono::steady_clock::now();
     if (now<next) return false;
-    next=now+std::chrono::seconds(2);
-    return graphics_pipelines.size()>XclipseMemory::PipelinePressureTarget &&
-        !EmulatorSettings.IsShaderCollect() && !BackgroundWarmupActive();
+    const auto sample=XclipseMemory::Read();
+    next=now+std::chrono::seconds(sample.valid && sample.available<384*XclipseMemory::MiB?2:5);
+    return graphics_pipelines.size()>XclipseMemory::PipelineLimit(sample) &&
+        pending_graphics.empty() && !EmulatorSettings.IsShaderCollect() && !BackgroundWarmupActive();
 }
 
 void PipelineCache::TrimXclipsePipelines() {
@@ -1224,17 +1225,16 @@ void PipelineCache::TrimXclipsePipelines() {
     if (!XclipseMemory::Enabled() || !pending_keepalive.empty() || !pending_graphics.empty() ||
         BackgroundWarmupActive() || EmulatorSettings.IsShaderCollect()) return;
     const auto sample=XclipseMemory::Read();
-    const auto target=(sample.valid && sample.available<768*XclipseMemory::MiB)
-        ? XclipseMemory::PipelinePressureTarget : XclipseMemory::PipelineTarget;
+    const auto target=XclipseMemory::PipelineLimit(sample);
     if (graphics_pipelines.size()<=target) return;
     const u64 now=scheduler.CurrentTick();
     std::vector<std::pair<u64,GraphicsPipelineKey>> candidates;
     for (const auto& [key,pipeline]:graphics_pipelines) {
-        if (pipeline && !pipeline->Failed() && XclipseMemory::OldPipeline(now,pipeline->last_use))
+        if (pipeline && !pipeline->Failed() && XclipseMemory::OldPipeline(now,pipeline->last_use,sample))
             candidates.emplace_back(pipeline->last_use,key);
     }
     std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.first<b.first;});
-    const auto count=std::min<std::size_t>({candidates.size(),graphics_pipelines.size()-target,64});
+    const auto count=std::min<std::size_t>({candidates.size(),graphics_pipelines.size()-target,XclipseMemory::PipelineBatch(sample)});
     for (std::size_t i=0;i<count;++i) {
         auto it=graphics_pipelines.find(candidates[i].second);
         if (it==graphics_pipelines.end()) continue;

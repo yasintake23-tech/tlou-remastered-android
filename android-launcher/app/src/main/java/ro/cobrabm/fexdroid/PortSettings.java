@@ -229,11 +229,13 @@ final class PortSettings {
         result.append("; geometry-sync=full");
         result.append("; async-global-protect=").append(env.containsKey("GOW3_ASYNC_READBACK")?"on":"off");
         result.append("; geometry-sync policy=2 full only");
-        result.append("; fps-limit=").append(fpsLimit(context));
+        result.append("; fps-limit=").append(env.getOrDefault("GOW3_FPS_LIMIT",fpsLimit(context)));
         result.append("; effective-vsync=").append(env.getOrDefault("GOW3_VSYNC","?"));
         result.append("; virtual-vblank-hz=").append(env.getOrDefault("GOW3_VBLANK_HZ","?"));
         result.append("; adpf-native=").append(env.getOrDefault("GOW3_ADPF","0"));
         result.append("; fast-render-cores=").append(env.getOrDefault("TLOU_FAST_RENDER_CORES","0"));
+        result.append("; cortex-render=").append(env.getOrDefault("TLOU_AOT_CORTEX_RENDER","0"));
+        result.append("; srt-dependency-batch=").append(env.getOrDefault("TLOU_SRT_DEP_BATCH","0"));
         result.append("; aot-split-prime=").append(env.getOrDefault("TLOU_AOT_SPLIT_PRIME","0"));
         result.append("; compute-exact-memo=").append(env.getOrDefault("GOW3_TLOU_COMPUTE_MEMO","0"));
         result.append("; host-copy-batching=").append(env.getOrDefault("GOW3_TLOU_HOST_COPY_BATCH","0"));
