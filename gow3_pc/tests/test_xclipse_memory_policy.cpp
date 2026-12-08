@@ -8,6 +8,11 @@ int main() {
     assert(Classify(1024*MiB,{})==Level::Critical);
     assert(Classify(0,{767*MiB,0,true})==Level::Pressure);
     assert(Classify(0,{383*MiB,0,true})==Level::Critical);
+    assert(Classify(0,{639*MiB,0,true})==Level::Critical);
+    assert(Classify(0,{640*MiB,0,true})==Level::Pressure);
+    assert(Classify(0,{895*MiB,0,true})==Level::Pressure);
+    assert(Classify(0,{896*MiB,0,true})==Level::Normal);
+    assert(!CriticalPhysical({0,0,false}));
     assert(Classify(0,{0,0,false})==Level::Normal);
     assert(IdleChunks*128*1024==8*MiB);
     assert(!OldPipeline(100,101) && !OldPipeline(1023,0) && OldPipeline(1024,0));

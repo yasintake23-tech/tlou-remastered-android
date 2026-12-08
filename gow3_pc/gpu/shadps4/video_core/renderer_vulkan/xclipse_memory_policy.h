@@ -4,6 +4,9 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstdio>
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
 namespace Vulkan::XclipseMemory {
 constexpr std::uint64_t MiB=1024ULL*1024;
 inline bool Enabled() {
@@ -14,7 +17,7 @@ inline bool Enabled() {
     return false;
 #endif
 }
-struct Sample { std::uint64_t available=0, rss=0; bool valid=false; };
+struct Sample { std::uint64_t available=0, rss=0; bool valid=false; std::uint64_t swap=0, major_faults=0; };
 inline Sample Read() {
     Sample s{};
 #ifdef __ANDROID__
@@ -32,17 +35,24 @@ inline Sample Read() {
         char line[256];
         while (std::fgets(line,sizeof(line),f)) {
             unsigned long long kb=0;
-            if (std::sscanf(line,"VmRSS: %llu kB",&kb)==1) { s.rss=kb*1024ULL; break; }
+            if (std::sscanf(line,"VmRSS: %llu kB",&kb)==1) s.rss=kb*1024ULL;
+            if (std::sscanf(line,"VmSwap: %llu kB",&kb)==1) s.swap=kb*1024ULL;
         }
         std::fclose(f);
     }
+    struct rusage usage{};
+    if (getrusage(RUSAGE_SELF,&usage)==0) s.major_faults=usage.ru_majflt;
 #endif
     return s;
 }
 enum class Level { Normal, Pressure, Critical };
+// Android killed the process despite every V5 sample staying above 384 MiB.
+constexpr bool CriticalPhysical(Sample s) {
+    return s.valid && s.available<640*MiB;
+}
 constexpr Level Classify(std::uint64_t images, Sample s) {
-    if (images>=1024*MiB || (s.valid && s.available<384*MiB)) return Level::Critical;
-    if (images>=768*MiB || (s.valid && s.available<768*MiB)) return Level::Pressure;
+    if (images>=1024*MiB || CriticalPhysical(s)) return Level::Critical;
+    if (images>=768*MiB || (s.valid && s.available<896*MiB)) return Level::Pressure;
     return Level::Normal;
 }
 constexpr std::size_t IdleChunks=64, WarmupPipelines=384, PipelineTarget=1536, PipelinePressureTarget=1200;

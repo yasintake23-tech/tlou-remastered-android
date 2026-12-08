@@ -546,7 +546,10 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
         return env && env[0] == '1';
     }();
     VkResult result = VK_ERROR_FEATURE_NOT_PRESENT;
-    if (!dedicated_images) {
+    // On Xclipse the manual desktop allocation probe can create and destroy
+    // the same image before VMA creates it again. Use VMA's single creation
+    // path, retaining all required dedicated-allocation handling.
+    if (!dedicated_images && !Vulkan::XclipseMemory::Enabled()) {
         const auto& dispatch = VULKAN_HPP_DEFAULT_DISPATCHER;
         const VkDevice vk_device = static_cast<VkDevice>(device);
         const VkResult created =
@@ -628,7 +631,10 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
     if (GpuAllocationRecords()) {
         RecordGpuAllocation(u64(unsafe_image), alloc_info, what);
     }
-    SpareBlockKeeper::Note(allocator, alloc_info.memoryType);
+    // The recorded spare allocations took up to 541 ms and retain memory
+    // even when the shared heap is under Android memory pressure.
+    if (!Vulkan::XclipseMemory::Enabled())
+        SpareBlockKeeper::Note(allocator, alloc_info.memoryType);
 }
 
 Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,

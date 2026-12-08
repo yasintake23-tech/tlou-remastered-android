@@ -22,6 +22,7 @@
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_dlss.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/xclipse_memory_policy.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
 #include <vk_mem_alloc.h>
@@ -1075,7 +1076,8 @@ void Instance::CreateAllocator() {
         .vkGetDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr,
     };
 
-    const VmaAllocatorCreateInfo allocator_info = {
+    const bool xclipse = XclipseMemory::Enabled();
+    VmaAllocatorCreateInfo allocator_info = {
         .flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,
         .physicalDevice = physical_device,
         .device = *device,
@@ -1084,6 +1086,14 @@ void Instance::CreateAllocator() {
         .vulkanApiVersion = TargetVulkanApiVersion,
     };
 
+    if (xclipse) {
+        // The shared-memory driver was allocating 128–256 MiB image blocks.
+        // Smaller default blocks limit the cost of unused and fragmented tails.
+        allocator_info.preferredLargeHeapBlockSize = 64ULL << 20;
+        if (supports_memory_budget)
+            allocator_info.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+        std::printf("Xclipse VMA: preferred block 64 MiB, driver budget=%d\n", int(supports_memory_budget));
+    }
     const VkResult result = vmaCreateAllocator(&allocator_info, &allocator);
     if (result != VK_SUCCESS) {
         UNREACHABLE_MSG("Failed to initialize VMA with error {}",

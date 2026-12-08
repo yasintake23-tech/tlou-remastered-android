@@ -1930,10 +1930,11 @@ void TextureCache::GarbageCollectImages() {
     const bool local_critical=level==XMLevel::Critical;
     if (xclipse && memory_now>=next_report) {
         next_report=memory_now+std::chrono::seconds(5);
-        std::printf("Xclipse memory: images=%llu MiB heap=%llu MiB available=%llu MiB valid=%d rss=%llu MiB level=%u\n",
+        std::printf("Xclipse memory: images=%llu MiB heap=%llu MiB available=%llu MiB valid=%d rss=%llu MiB level=%u swap=%llu MiB major-faults=%llu\n",
             (unsigned long long)(live>>20),(unsigned long long)(total_used_memory>>20),
             (unsigned long long)(physical.available>>20),int(physical.valid),
-            (unsigned long long)(physical.rss>>20),unsigned(level));
+            (unsigned long long)(physical.rss>>20),unsigned(level),
+            (unsigned long long)(physical.swap>>20),(unsigned long long)physical.major_faults);
         std::fflush(stdout);
     }
     // gow3 26 Oct 2026: recycled images (image.cpp ImageRecycler) stay below the critical level

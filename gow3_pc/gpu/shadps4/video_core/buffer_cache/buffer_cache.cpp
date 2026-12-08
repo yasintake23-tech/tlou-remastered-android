@@ -36,6 +36,7 @@
 #include "video_core/renderer_vulkan/tlou_cpu_phase_sample.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/xclipse_memory_policy.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
@@ -3089,8 +3090,8 @@ bool BufferCache::DownloadRangesAsync(std::span<const std::pair<VAddr, u64>> ran
     // Do not merge across a producer fence, across arenas, or with normal
     // deferred readbacks. Preserve the exact union, guard and landing policy.
     if (yield_to_cpu && (protect || never_protect) &&
-        instance.GetDriverID() == vk::DriverId::eQualcommProprietary &&
-        pending.size() > 1) {
+        (instance.GetDriverID() == vk::DriverId::eQualcommProprietary ||
+         Vulkan::XclipseMemory::Enabled()) && pending.size() > 1) {
         const size_t old_count = pending.size();
         const u64 old_bytes = total_size_bytes;
         size_t written = 0;
@@ -3134,7 +3135,7 @@ bool BufferCache::DownloadRangesAsync(std::span<const std::pair<VAddr, u64>> ran
         stats.bytes += old_bytes - total_size_bytes;
         if ((stats.calls & 255u) == 0 &&
             std::chrono::steady_clock::now() - report_time >= std::chrono::seconds(5)) {
-            std::printf("TLOU Qualcomm EOP compact: calls=%llu pieces=%llu->%llu staging-saved=%llu bytes\n",
+            std::printf("TLOU EOP compact: calls=%llu pieces=%llu->%llu staging-saved=%llu bytes\n",
                         (unsigned long long)stats.calls, (unsigned long long)stats.before,
                         (unsigned long long)stats.after, (unsigned long long)stats.bytes);
             std::fflush(stdout);
