@@ -1461,9 +1461,10 @@ bool PipelineCache::StartBackgroundWarmUp() {
         }
         if (XclipseMemory::Enabled() && order.size()>XclipseMemory::WarmupPipelines) {
             order.resize(XclipseMemory::WarmupPipelines);
-            warm.total=u32(order.size());
-            warm.in_order=std::min(warm.in_order,warm.total);
-            std::printf("Xclipse warm-up: bounded to %u recent pipelines\n",warm.total);
+            const u32 bounded_total = static_cast<u32>(order.size());
+            warm.total.store(bounded_total);
+            warm.in_order.store(std::min(warm.in_order.load(), bounded_total));
+            std::printf("Xclipse warm-up: bounded to %u recent pipelines\n", bounded_total);
         }
         warm.order = std::move(order);
         warm.reader_started = reader_started;
