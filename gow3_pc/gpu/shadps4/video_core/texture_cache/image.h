@@ -116,7 +116,8 @@ struct Image {
     }
 
     vk::DeviceSize GetHostImageSize() const {
-        return backing->image.size_bytes;
+        // Format-less stencil placeholders have no Vulkan backing allocation.
+        return backing ? backing->image.size_bytes : 0;
     }
 
     bool IsTracked() {
