@@ -1579,6 +1579,12 @@ void TextureCache::RefreshImage(Image& image) {
         buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);
     const auto [buffer, offset] = tile_manager.DetileImage(in_buffer, in_offset, image.info);
     if (image.decoded_bc) {
+        if (tile_manager.UploadDecodedBC45(image, buffer, offset, image_copies)) return;
+        static std::atomic<u64> cpu_bc_uploads{0};
+        const auto bc_count=cpu_bc_uploads.fetch_add(1,std::memory_order_relaxed)+1;
+        if (bc_count<=16 || bc_count%128==0)
+            LOG_INFO(Render_Vulkan,"Xclipse BC CPU fallback count={} format={} bytes={}",
+                     bc_count,vk::to_string(image.info.pixel_format),image.info.guest_size);
         using Xclipse::BC;
         BC f = BC::Four;
         switch (image.info.pixel_format) {

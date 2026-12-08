@@ -10,6 +10,9 @@
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/tile_manager.h"
 
+#include "video_core/host_shaders/xclipse_bc45_comp.h"
+#include <atomic>
+#include <cstdlib>
 #include "video_core/host_shaders/tiling_macro_128_comp.h"
 #include "video_core/host_shaders/tiling_macro_16_comp.h"
 #include "video_core/host_shaders/tiling_macro_32_comp.h"
@@ -303,6 +306,95 @@ std::pair<const Buffer*, u64> TileManager::DetileImage(const VideoCore::Buffer* 
                          vk::AccessFlagBits2::eShaderWrite);
 
     return {staging.buffer, staging.offset};
+}
+
+bool TileManager::UploadDecodedBC45(Image& image, const Buffer* input, u64 offset,
+                                    std::span<const vk::BufferImageCopy> copies) {
+#ifdef __ANDROID__
+    static const bool enabled = [] {
+        const char* env = std::getenv("GOW3_XCLIPSE_GPU_BC45");
+        return !env || env[0] != '0';
+    }();
+    if (!enabled || !image.decoded_bc || !image.info.props.is_tiled) return false;
+    const u32 channels = image.info.pixel_format == vk::Format::eBc4UnormBlock ? 1 :
+                         image.info.pixel_format == vk::Format::eBc5UnormBlock ? 2 : 0;
+    if (!channels || !input || copies.empty()) return false;
+    const u64 align = std::max<u64>(4, instance.StorageMinAlignment());
+    // The Vulkan minimum maxStorageBufferRange is 128 MiB. Stay below it even
+    // on drivers with larger limits; keep temporary allocation at 64 MiB.
+    constexpr u64 limit = 128ULL << 20;
+    struct Plan {
+        vk::BufferImageCopy copy;
+        u64 source_offset, source_range, output_size;
+        std::array<u32,8> params;
+    };
+    std::vector<Plan> plans;
+    for (auto copy : copies) {
+        const auto& mip = image.info.mips_layout[copy.imageSubresource.mipLevel];
+        const u64 w=copy.imageExtent.width, h=copy.imageExtent.height;
+        const u64 layers=copy.imageSubresource.layerCount;
+        if (!w || !h || !layers || copy.imageExtent.depth != 1 ||
+            copy.imageSubresource.baseArrayLayer != 0 ||
+            mip.size % layers || u64(mip.offset)+mip.size > image.info.guest_size)
+            return false;
+        const u64 groups=(w+3)/4, rows=(h+3)/4, pitch=(u64(mip.pitch)+3)/4;
+        const u64 slice=mip.size/layers, block_bytes=8*channels;
+        const u64 start=offset+mip.offset, aligned=start-start%align, skip=start-aligned;
+        const u64 bytes=groups*h*layers*4*channels, count=groups*h*layers;
+        if (pitch<groups || ((rows-1)*pitch+groups)*block_bytes>slice ||
+            slice%4 || skip%4 || skip+mip.size>limit || !bytes || bytes>(64ULL<<20) ||
+            count>u64(instance.GetMaxComputeWorkGroupCountX())*64 ||
+            start>input->SizeBytes() || mip.size>input->SizeBytes()-start)
+            return false;
+        copy.bufferRowLength=static_cast<u32>(groups*4);
+        copy.bufferImageHeight=0;
+        plans.push_back({copy, aligned, skip+mip.size, bytes,
+            {u32(groups),u32(h),u32(layers),channels,u32(skip/4),u32(pitch),
+             u32(slice/4),u32(count)}});
+    }
+    if (!bc45_pipeline) {
+        const auto device=instance.GetDevice();
+        const auto module=Vulkan::CompileSPV(std::span<const u32>{XCLIPSE_BC45_COMP},device);
+        const vk::PipelineShaderStageCreateInfo stage{
+            .stage=vk::ShaderStageFlagBits::eCompute,.module=module,.pName="main"};
+        const vk::ComputePipelineCreateInfo ci{
+            .flags=vk::PipelineCreateFlagBits::eDispatchBase,.stage=stage,.layout=*pl_layout};
+        auto [result,pipeline]=device.createComputePipelineUnique(VK_NULL_HANDLE,ci);
+        device.destroyShaderModule(module);
+        if (result!=vk::Result::eSuccess) {
+            LOG_WARNING(Render_Vulkan,"Xclipse BC45 compute unavailable: {}",vk::to_string(result));
+            return false;
+        }
+        bc45_pipeline=std::move(pipeline);
+    }
+    scheduler.EndRendering();
+    for (auto& plan : plans) {
+        const auto output=runtime.GetStagingPool().Request(plan.output_size,
+                                                           MemoryType::DeviceLocal,align);
+        const vk::DescriptorBufferInfo src{input->Handle(),plan.source_offset,plan.source_range};
+        const vk::DescriptorBufferInfo dst{output.buffer->Handle(),output.offset,plan.output_size};
+        const vk::DescriptorBufferInfo params{
+            stream_buffer.Handle(),
+            stream_buffer.Copy(plan.params.data(),sizeof(plan.params),instance.UniformMinAlignment()),
+            sizeof(plan.params)};
+        runtime.FlushBarriers();
+        RecordTilingDispatch(*bc45_pipeline,src,dst,params,(plan.params[7]+63)/64);
+        runtime.AccessBuffer(input,plan.source_offset,plan.source_range,
+                             vk::PipelineStageFlagBits2::eComputeShader,vk::AccessFlagBits2::eShaderRead);
+        runtime.AccessBuffer(output.buffer,output.offset,plan.output_size,
+                             vk::PipelineStageFlagBits2::eComputeShader,vk::AccessFlagBits2::eShaderWrite);
+        plan.copy.bufferOffset=output.offset;
+        runtime.UploadImage(&image,output.buffer,std::span{&plan.copy,1});
+    }
+    static std::atomic<u64> count{0};
+    const auto n=count.fetch_add(1,std::memory_order_relaxed)+1;
+    if (n<=16 || n%128==0)
+        LOG_INFO(Render_Vulkan,"Xclipse BC45 GPU upload count={} channels={} mips={}",
+                 n,channels,plans.size());
+    return true;
+#else
+    return false;
+#endif
 }
 
 void TileManager::TileImage(Image& in_image, std::span<vk::BufferImageCopy> buffer_copies,

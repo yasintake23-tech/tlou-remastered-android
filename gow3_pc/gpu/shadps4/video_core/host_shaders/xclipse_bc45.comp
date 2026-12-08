@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#version 450
+layout(local_size_x=64) in;
+layout(std430,binding=0) readonly buffer Source { uint src[]; };
+layout(std430,binding=1) writeonly buffer Destination { uint dst[]; };
+layout(std140,binding=2) uniform Params {
+    uvec4 shape; // width in groups of 4, height, layers, channels
+    uvec4 layout_info; // source base dwords, source row blocks, source slice dwords, total groups
+} p;
+uint decode_channel(uint base,uint pixel) {
+    uint low=src[base], high=src[base+1];
+    uint bit=16u+3u*pixel;
+    uint idx;
+    if(bit<32u) {
+        idx=low>>bit;
+        if(bit>29u) idx|=high<<(32u-bit);
+    } else idx=high>>(bit-32u);
+    idx &= 7u;
+    uint a=low&255u, b=(low>>8u)&255u;
+    if(idx==0u) return a;
+    if(idx==1u) return b;
+    if(a>b) return ((8u-idx)*a+(idx-1u)*b)/7u;
+    if(idx>=6u) return idx==6u?0u:255u;
+    return ((6u-idx)*a+(idx-1u)*b)/5u;
+}
+void main() {
+    uint id=gl_GlobalInvocationID.x;
+    if(id>=p.layout_info.w) return;
+    uint groups=p.shape.x, height=p.shape.y, channels=p.shape.w;
+    uint x=id%groups, y=(id/groups)%height, layer=id/(groups*height);
+    uint base=p.layout_info.x+layer*p.layout_info.z+
+        ((y/4u)*p.layout_info.y+x)*(2u*channels);
+    uint lo=0u,hi=0u;
+    for(uint i=0u;i<4u;++i) {
+        uint pixel=(y%4u)*4u+i;
+        uint r=decode_channel(base,pixel);
+        if(channels==1u) lo|=r<<(8u*i);
+        else {
+            uint rg=r|(decode_channel(base+2u,pixel)<<8u);
+            if(i<2u) lo|=rg<<(16u*i); else hi|=rg<<(16u*(i-2u));
+        }
+    }
+    dst[id*channels]=lo;
+    if(channels==2u) dst[id*channels+1u]=hi;
+}

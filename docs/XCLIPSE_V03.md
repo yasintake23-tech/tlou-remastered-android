@@ -1,0 +1,7 @@
+# Xclipse V0.3 experimental performance build
+
+V0.2 device report: previous runtime 345 unsupported image creation errors, current runtime 0 matching errors; 32 sampled fallback messages (rate-limited). Latest launch 720p, 60 Hz vblank, geometry sync full, ADPF off. The current/previous sessions differ so submit counts cannot be interpreted as FPS gains/losses.
+
+V0.3 uses a compute shader for sampled tiled BC4/BC5 UNORM textures, writing packed R8/RG8 into GPU-local staging. Existing detiler and transfer barriers are retained. No CPU readback/wait on eligible images. Pitch, layers, buffer bounds, workgroup limits and temporary size are checked before any dispatch; unsupported layouts and pipeline creation failures use the existing V0.2 CPU path. BC6H/BC7 remain CPU-decoded. GOW3_XCLIPSE_GPU_BC45=0 disables the new path. Log counters differentiate GPU and CPU paths. The shader uses the same integer interpolation and channel order as the V0.2 bcdec decoder. No resolution, LOD, shadow, FPS cap, guest timing, or AOT settings are changed.
+
+Remaining device tests: compare identical 720p scene with GPU path on/off; inspect hair and mountains; separately turn off Reduce Distant Geometry LOD and compare; record cinematics and hand position. Mesh/asset lifetime warnings and missing LUT in logs are not proof of a renderer bug. Do not alter skinning or guest animation clocks without reproduction. CPU affinity, shader cache, generic memory tuning, BC6H/BC7 GPU decoder and broader GPU submission tuning remain pending. This is not a verified FPS improvement.

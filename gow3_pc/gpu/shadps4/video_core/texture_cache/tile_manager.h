@@ -52,6 +52,9 @@ public:
     std::pair<const Buffer*, u64> DetileImage(const VideoCore::Buffer* in_buffer, u64 in_offset,
                                               const ImageInfo& info);
 
+    // Decode sampled BC4/BC5 to GPU-local linear staging without a CPU readback.
+    bool UploadDecodedBC45(Image& image, const Buffer* input, u64 offset,
+                           std::span<const vk::BufferImageCopy> copies);
 private:
     void RecordTilingDispatch(vk::Pipeline pipeline, const vk::DescriptorBufferInfo& tiled,
                               const vk::DescriptorBufferInfo& linear,
@@ -66,6 +69,7 @@ private:
     StreamBuffer& stream_buffer;
     vk::UniqueDescriptorSetLayout desc_layout;
     vk::UniquePipelineLayout pl_layout;
+    vk::UniquePipeline bc45_pipeline;
     std::unordered_map<TilingKey, vk::UniquePipeline, TilingKey::Hash> tiling_pipelines;
 };
 
