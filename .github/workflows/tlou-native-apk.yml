@@ -2,7 +2,7 @@ name: TLOU Bionic Full Native and APK
 
 on:
   push:
-    branches: [android-bionic-stage1, tlou-ui-approval-log32-20261105]
+    branches: [android-bionic-stage1, tlou-ui-approval-log32-20261105, 'xclipse/v0.1']
     paths:
       - 'android/**'
       - 'android-launcher/**'
@@ -30,7 +30,12 @@ jobs:
           fetch-depth: 0
       - id: inputs
         name: Select full native build or verified APK payload reuse
-        run: echo "interface_only=$(python3 android/bionic/reuse_apk.py --check)" >> "$GITHUB_OUTPUT"
+        run: |
+          if [[ "$GITHUB_REF_NAME" == "xclipse/v0.1" ]]; then
+            echo "interface_only=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "interface_only=$(python3 android/bionic/reuse_apk.py --check)" >> "$GITHUB_OUTPUT"
+          fi
   native:
     needs: changes
     if: needs.changes.outputs.interface_only != 'true'
@@ -170,6 +175,15 @@ jobs:
         with:
           path: out/android-bionic/experimental-development.jks
           key: tlou-development-signing-v2
+      - name: Initialize fork-only test signing identity if absent
+        if: github.ref_name == 'xclipse/v0.1'
+        run: |
+          set -euo pipefail
+          key=out/android-bionic/experimental-development.jks
+          if [[ ! -s "$key" ]]; then
+            mkdir -p "$(dirname "$key")"
+            keytool -genkeypair -keystore "$key" -alias tlou-bionic -storepass TLOU-Bionic-development -keypass TLOU-Bionic-development -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Xclipse Test Build"
+          fi
       - name: Assemble and sign actual TLOU Bionic APK
         if: ${{ !contains(github.event.head_commit.message, '[native-only]') }}
         shell: bash -el {0}
