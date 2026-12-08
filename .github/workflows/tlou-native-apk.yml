@@ -124,12 +124,19 @@ jobs:
           key: tlou-arm64-ccache-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
             tlou-arm64-ccache-${{ runner.os }}-
-      - name: Report compiler cache
+      - name: Report compiler cache and choose safe parallelism
         shell: bash -el {0}
         run: |
           command -v ccache
           ccache --set-config=max_size=3G
           ccache -s
+          ccache -z
+          jobs=3
+          if [[ "$(nproc)" -ge 4 ]] && awk '/MemTotal:/ {exit !($2 >= 14*1024*1024)}' /proc/meminfo; then
+            jobs=4
+          fi
+          echo "TLOU_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "Native build workers: $jobs"
       - name: Cross-compile host utilities
         shell: bash -el {0}
         run: |
@@ -139,15 +146,37 @@ jobs:
       - name: Build real Bionic target dependencies
         shell: bash -el {0}
         run: bash android/bionic/build_deps.sh
+      - name: Restore unchanged FEX native binaries
+        id: fex_payload
+        uses: actions/cache@v4
+        with:
+          path: |
+            out/android-bionic/lib/libgow3cpu.so
+            out/android-bionic/lib/libc++_shared.so
+          key: tlou-fex-payload-v1-${{ runner.os }}-ndk29.0.14206865-api30-${{ hashFiles('android/bionic/build_fex.sh', 'gow3_pc/cpu/**', 'gow3_pc/src/**', 'gow3_pc/*.h', 'gow3_pc/third_party/**') }}
       - name: Build actual TLOU FEX ARM64 native translator
         shell: bash -el {0}
-        run: bash android/bionic/build_fex.sh
+        run: |
+          if [[ "${{ steps.fex_payload.outputs.cache-hit }}" != "true" ||
+                ! -s out/android-bionic/lib/libgow3cpu.so ||
+                ! -s out/android-bionic/lib/libc++_shared.so ]]; then
+            bash android/bionic/build_fex.sh
+          else
+            echo "Reusing unchanged pinned FEX and NDK libraries"
+          fi
       - name: Configure TLOU-specific native Vulkan GPU
         shell: bash -el {0}
         run: bash android/bionic/build_gpu.sh --configure-only
+      - name: Generate and validate host shader headers before C++ compile
+        shell: bash -el {0}
+        run: |
+          cmake --build out/android-bionic/gpu --target host_shaders --parallel "$TLOU_JOBS"
+          test -s out/android-bionic/gpu/include/video_core/host_shaders/xclipse_bc45_comp.h
       - name: Compile TLOU Vulkan GPU and HLE
         shell: bash -el {0}
-        run: bash android/bionic/build_gpu.sh
+        run: |
+          bash android/bionic/build_gpu.sh
+          ccache -s
       - name: Link real TLOU Bionic runtime and AHB present
         shell: bash -el {0}
         run: bash android/bionic/build_runtime.sh --link-only
@@ -195,6 +224,13 @@ jobs:
         with:
           path: out/android-bionic/aot-tso-compiler
           key: tlou-xclipse-aot-compiler-v1-${{ runner.os }}-${{ hashFiles('android/aot/**', 'android/bionic/stage_aot_compiler.sh') }}
+      - name: Restore unchanged AOT runtime and pinned driver payload
+        uses: actions/cache@v4
+        with:
+          path: |
+            out/android-bionic/apk-assets/runtime-aot
+            out/android-bionic/apk-assets/drivers
+          key: tlou-aot-runtime-payload-v1-${{ runner.os }}-ndk29.0.14206865-api30-${{ hashFiles('android/aot/**', 'android/bionic/build_aot_cpu.sh', 'android/bionic/package_apk.sh', 'gow3_pc/src/**') }}
       - name: Assemble and sign actual TLOU Bionic APK
         if: ${{ !contains(github.event.head_commit.message, '[native-only]') }}
         shell: bash -el {0}
