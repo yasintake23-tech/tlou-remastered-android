@@ -204,6 +204,9 @@ final class PortSettings {
         env.put("GOW3_VBLANK_HZ",unlocked?"0":"60");
         env.put("GOW3_VSYNC",unlocked?"0":p.getBoolean("vsync",true)?"1":"0");
         env.put("GOW3_FPS_LIMIT",fpsLimit(context));
+        final boolean interpolate=p.getBoolean("frame_interpolation",false);
+        env.put("GOW3_XCLIPSE_FRAME_INTERPOLATION",interpolate?"1":"0");
+        if(interpolate) env.put("GOW3_VSYNC","1");
     }
 
     static String experimentReport(Context context,Map<String,String> env) {
@@ -225,6 +228,7 @@ final class PortSettings {
               .append(env.containsKey("TLOU_UNIFIED_GUEST_UI")?"unified-direct-no-ui-blit":
                       env.containsKey("TLOU_SPATIAL_SCENE")?"proxy-spatial-compat":"native");
         result.append("; temporal-fsr=off");
+        result.append("; frame-interpolation=").append(env.getOrDefault("GOW3_XCLIPSE_FRAME_INTERPOLATION","0"));
         result.append("; frames-in-flight=").append(env.getOrDefault("GOW3_FRAMES_IN_FLIGHT","0"));
         result.append("; geometry-sync=full");
         result.append("; async-global-protect=").append(env.containsKey("GOW3_ASYNC_READBACK")?"on":"off");

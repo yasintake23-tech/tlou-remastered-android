@@ -20,10 +20,10 @@ public:
         u32 srgb_input = 0;
     };
 
-    void Create(vk::Device device, vk::Format surface_format);
+    void Create(vk::Device device, vk::Format surface_format, bool interpolation = false);
 
     void Render(vk::CommandBuffer cmdbuf, vk::ImageView input, vk::Extent2D input_size,
-                Frame& output, Settings settings);
+                Frame& output, Settings settings, vk::ImageView previous = {});
 
 private:
     vk::UniquePipeline pipeline{};

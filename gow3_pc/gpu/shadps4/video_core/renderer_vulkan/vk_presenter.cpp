@@ -167,6 +167,13 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
         fsr_pass.Create(device, instance.GetAllocator(), num_images);
     }
     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
+#ifdef __ANDROID__
+    interpolation_enabled=EmulatorSettingsImpl::Flag("GOW3_XCLIPSE_FRAME_INTERPOLATION",false);
+    if (interpolation_enabled) {
+        interpolation_pass.Create(device,swapchain.GetSurfaceFormat().format,true);
+        std::printf("Xclipse interpolation: experimental 2x, FIFO, real FPS unchanged\n");
+    }
+#endif
     Gow3Overlay::Init(instance, swapchain.GetSurfaceFormat().format, num_images);
 
     const bool binary_cache = EmulatorSettingsImpl::Flag("GOW3_PIPELINE_BINARIES", true) &&
@@ -217,6 +224,7 @@ Presenter::~Presenter() {
     Check(draw_scheduler.CommandBuffer().reset());
     Check(present_scheduler.CommandBuffer().reset());
     Check(flip_scheduler.CommandBuffer().reset());
+    DestroyInterpolationFrames();
 
     const vk::Device device = instance.GetDevice();
     for (auto& frame : present_frames) {
@@ -230,7 +238,7 @@ bool Presenter::IsVideoOutSurface(const AmdGpu::ColorBuffer& color_buffer) const
     return std::ranges::find(vo_buffers_addr, color_buffer.Address()) != vo_buffers_addr.cend();
 }
 
-void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
+bool Presenter::RecreateFrame(Frame* frame, u32 width, u32 height, bool optional) {
     const vk::Device device = instance.GetDevice();
     if (frame->image_view) {
         device.destroyImageView(frame->image_view);
@@ -239,6 +247,10 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
         vmaDestroyImage(instance.GetAllocator(), frame->image, frame->allocation);
     }
 
+    frame->image_view = vk::ImageView{};
+    frame->image = vk::Image{};
+    frame->allocation = {};
+    frame->width = frame->height = 0;
     const vk::Format format = swapchain.GetSurfaceFormat().format;
     const vk::ImageCreateInfo image_info = {
         .flags = vk::ImageCreateFlagBits::eMutableFormat,
@@ -267,6 +279,7 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
     VkResult result = vmaCreateImage(instance.GetAllocator(), &unsafe_image_info, &alloc_info,
                                      &unsafe_image, &frame->allocation, nullptr);
     if (result != VK_SUCCESS) [[unlikely]] {
+        if (optional) return false;
         LOG_CRITICAL(Render_Vulkan, "Failed allocating texture with error {}",
                      vk::to_string(vk::Result{result}));
         UNREACHABLE();
@@ -286,12 +299,19 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
             .layerCount = 1,
         },
     };
-    auto view = Check<"create frame image view">(device.createImageView(view_info));
+    auto [view_result,view] = device.createImageView(view_info);
+    if (view_result != vk::Result::eSuccess && optional) {
+        vmaDestroyImage(instance.GetAllocator(),frame->image,frame->allocation);
+        frame->image=vk::Image{}; frame->allocation={};
+        return false;
+    }
+    ASSERT_MSG(view_result==vk::Result::eSuccess,"Failed creating frame view");
     frame->image_view = view;
     frame->width = width;
     frame->height = height;
 
     frame->is_hdr = swapchain.GetHDR();
+    return true;
 }
 
 Frame* Presenter::PrepareLastFrame() {
@@ -917,7 +937,118 @@ void Presenter::PresentLoadingFrame() {
     present_scheduler.Finish();
 }
 
-void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
+void Presenter::DestroyInterpolationFrames() {
+    const auto device=instance.GetDevice();
+    for (auto* f:{&interpolation_history,&interpolation_output}) {
+        if (f->image_view) device.destroyImageView(f->image_view);
+        if (f->image) vmaDestroyImage(instance.GetAllocator(),f->image,f->allocation);
+        if (f->present_done) device.destroyFence(f->present_done);
+        *f=Frame{};
+    }
+    interpolation_valid=false;
+}
+
+void Presenter::GenerateIntermediate(Frame& current) {
+#ifdef __ANDROID__
+    // All history accesses and intermediate presents are owned by the present
+    // thread. No guest flip, label or virtual clock is synthesized.
+    using Clock=std::chrono::steady_clock;
+    const auto now=Clock::now();
+    const auto elapsed=now-interpolation_previous;
+    interpolation_previous=now;
+    ++interpolation_real;
+    if (!Gow3Settings::Get().vsync.load() || current.is_hdr ||
+        current.width==0 || current.height==0 ||
+        u64(current.width)*current.height>1920ULL*1080) {
+        interpolation_valid=false;
+        return;
+    }
+    const auto device=instance.GetDevice();
+    auto& scheduler=present_scheduler;
+    auto& history=interpolation_history;
+    auto& generated=interpolation_output;
+    if (!history.image || history.width!=current.width || history.height!=current.height) {
+        if (history.image || generated.image) scheduler.Finish();
+        DestroyInterpolationFrames();
+        if (!RecreateFrame(&history,current.width,current.height,true) ||
+            !RecreateFrame(&generated,current.width,current.height,true)) {
+            DestroyInterpolationFrames();
+            interpolation_enabled=false;
+            std::printf("Xclipse interpolation: allocation unavailable; disabled\n");
+            return;
+        }
+        auto [result,fence]=device.createFence({.flags=vk::FenceCreateFlagBits::eSignaled});
+        if (result!=vk::Result::eSuccess) {
+            DestroyInterpolationFrames(); interpolation_enabled=false; return;
+        }
+        generated.present_done=fence;
+    }
+    const bool make=interpolation_valid && elapsed>=std::chrono::milliseconds(32) &&
+                    elapsed<=std::chrono::milliseconds(110) &&
+                    device.getFenceStatus(generated.present_done)==vk::Result::eSuccess;
+    if (!make && interpolation_valid && elapsed>std::chrono::milliseconds(110)) {
+        // Do not amplify stalls or interpolate across loading screens.
+        interpolation_valid=false;
+    }
+    scheduler.EndRendering();
+    const auto cmd=scheduler.CommandBuffer();
+    constexpr vk::ImageSubresourceRange range{
+        .aspectMask=vk::ImageAspectFlagBits::eColor,.levelCount=1,.layerCount=1};
+    const auto barrier=[&](vk::Image img,vk::ImageLayout before,vk::ImageLayout after,
+                           vk::AccessFlags2 src,vk::AccessFlags2 dst) {
+        const vk::ImageMemoryBarrier2 b{
+            .srcStageMask=vk::PipelineStageFlagBits2::eAllCommands,.srcAccessMask=src,
+            .dstStageMask=vk::PipelineStageFlagBits2::eAllCommands,.dstAccessMask=dst,
+            .oldLayout=before,.newLayout=after,
+            .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+            .image=img,.subresourceRange=range};
+        cmd.pipelineBarrier2(vk::DependencyInfo{.imageMemoryBarrierCount=1,.pImageMemoryBarriers=&b});
+    };
+    using L=vk::ImageLayout; using A=vk::AccessFlagBits2;
+    if (make) {
+        barrier(current.image,L::eGeneral,L::eShaderReadOnlyOptimal,A::eMemoryWrite,A::eShaderRead);
+        barrier(history.image,L::eGeneral,L::eShaderReadOnlyOptimal,A::eTransferWrite,A::eShaderRead);
+        barrier(generated.image,L::eUndefined,L::eColorAttachmentOptimal,{},A::eColorAttachmentWrite);
+        interpolation_pass.Render(cmd,current.image_view,{current.width,current.height},
+                                  generated,{},history.image_view);
+    }
+    barrier(current.image,make?L::eShaderReadOnlyOptimal:L::eGeneral,L::eTransferSrcOptimal,
+            make?A::eShaderRead:A::eMemoryWrite,A::eTransferRead);
+    // GENERAL is retained after every history capture, even if the history
+    // is invalid for timing reasons. UNDEFINED discards the old pixels.
+    barrier(history.image,make?L::eShaderReadOnlyOptimal:L::eUndefined,L::eTransferDstOptimal,
+            make?A::eShaderRead:A::eNone,A::eTransferWrite);
+    const vk::ImageCopy copy{
+        .srcSubresource={vk::ImageAspectFlagBits::eColor,0,0,1},
+        .dstSubresource={vk::ImageAspectFlagBits::eColor,0,0,1},
+        .extent={current.width,current.height,1}};
+    cmd.copyImage(current.image,L::eTransferSrcOptimal,history.image,L::eTransferDstOptimal,copy);
+    barrier(current.image,L::eTransferSrcOptimal,L::eGeneral,A::eTransferRead,A::eMemoryRead);
+    barrier(history.image,L::eTransferDstOptimal,L::eGeneral,A::eTransferWrite,A::eShaderRead);
+    interpolation_valid=true;
+    generated.ready_semaphore=scheduler.GetWorkSemaphore()->Handle();
+    generated.ready_tick=scheduler.CurrentTick();
+    SubmitInfo submit{};
+    submit.AddWait(current.ready_semaphore,current.ready_tick);
+    scheduler.Flush(submit);
+    if (make) {
+        // FIFO hands both frames to Android in order. This is not a guest
+        // frame, and does not enter the normal reusable frame pool.
+        Present(&generated,true,false,false);
+        ++interpolation_generated;
+    }
+    if (now-interpolation_report>=std::chrono::seconds(5)) {
+        interpolation_report=now;
+        std::printf("Xclipse interpolation: real=%llu generated-attempts=%llu (cumulative, not display FPS)\n",
+            (unsigned long long)interpolation_real,(unsigned long long)interpolation_generated);
+    }
+#else
+    (void)current;
+#endif
+}
+
+void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame,
+                        bool allow_interpolation) {
     // Free the frame for reuse
     const auto free_frame = [&] {
         if (!is_reusing_frame) {
@@ -941,6 +1072,10 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         swapchain.Recreate(window.GetWidth(), window.GetHeight());
     }
 
+    if (interpolation_enabled && !is_reusing_frame) {
+        if (is_game_frame && allow_interpolation) GenerateIntermediate(*frame);
+        else interpolation_valid=false;
+    }
     if (!swapchain.AcquireNextImage()) {
         swapchain.Recreate(window.GetWidth(), window.GetHeight());
         if (!swapchain.AcquireNextImage()) {

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <deque>
+#include <chrono>
 
 #include <condition_variable>
 
@@ -102,7 +103,8 @@ public:
 
     Frame* PrepareBlankFrame(bool present_thread);
 
-    void Present(Frame* frame, bool is_reusing_frame = false, bool is_game_frame = true);
+    void Present(Frame* frame, bool is_reusing_frame = false, bool is_game_frame = true,
+                 bool allow_interpolation = false);
     /// gow3: a black frame with the loading screen (Gow3Overlay::SetLoading) only.
     void PresentLoadingFrame();
     Frame* PrepareLastFrame();
@@ -110,7 +112,9 @@ public:
 private:
     Frame* GetRenderFrame();
 
-    void RecreateFrame(Frame* frame, u32 width, u32 height);
+    bool RecreateFrame(Frame* frame, u32 width, u32 height, bool optional = false);
+    void GenerateIntermediate(Frame& current);
+    void DestroyInterpolationFrames();
 
     void SetExpectedGameSize(s32 width, s32 height);
 
@@ -125,6 +129,12 @@ private:
     HostPasses::FsrPass::Settings fsr_settings{};
     HostPasses::PostProcessingPass::Settings pp_settings{};
     HostPasses::PostProcessingPass pp_pass;
+    HostPasses::PostProcessingPass interpolation_pass;
+    Frame interpolation_history{}, interpolation_output{};
+    bool interpolation_enabled=false, interpolation_valid=false;
+    std::chrono::steady_clock::time_point interpolation_previous{};
+    u64 interpolation_real=0, interpolation_generated=0;
+    std::chrono::steady_clock::time_point interpolation_report{};
     AmdGpu::Liverpool* liverpool;
     Scheduler draw_scheduler;
     std::deque<u64> recent_frame_ticks; ///< gow3: GOW3_FRAMES_AHEAD bound (PrepareFrame)

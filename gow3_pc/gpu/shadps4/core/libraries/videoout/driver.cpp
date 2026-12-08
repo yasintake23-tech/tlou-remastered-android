@@ -55,6 +55,9 @@ extern std::atomic<u64> g_gow3_snapshot_ns, g_gow3_guest_wait_ns;
 extern std::atomic<u32> g_gow3_pending_draws;
 } // namespace Vulkan
 
+namespace Libraries::Videodec2 {
+extern std::atomic<s64> last_movie_frame_ns;
+}
 namespace Libraries::VideoOut {
 
 constexpr static bool Is32BppPixelFormat(PixelFormat format) {
@@ -409,7 +412,12 @@ void VideoOutDriver::Flip(const Request& req) {
     // Update HDR status before presenting, then present the frame (gow3: on the swap thread).
     RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr] {
         presenter->SetHDR(hdr);
-        presenter->Present(frame);
+        // Keep prerecorded video and captured diagnostic frames unmodified.
+        const auto now_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        const auto movie_ns=Videodec2::last_movie_frame_ns.load(std::memory_order_relaxed);
+        const bool movie=movie_ns && now_ns-movie_ns<300'000'000;
+        presenter->Present(frame,false,true,!movie && !Vulkan::FrameCapture::Active());
     });
     Vulkan::FrameCapture::OnFlip(req.index >= 0 ? req.port->buffer_slots[req.index].address_left
                                                 : 0);

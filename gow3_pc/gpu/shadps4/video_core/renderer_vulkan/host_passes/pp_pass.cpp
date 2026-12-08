@@ -7,6 +7,7 @@
 #include "core/emulator_settings.h"
 #include "video_core/host_shaders/fs_tri_vert.h"
 #include "video_core/host_shaders/post_process_frag.h"
+#include "video_core/host_shaders/xclipse_interpolate_frag.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -15,7 +16,7 @@
 
 namespace Vulkan::HostPasses {
 
-void PostProcessingPass::Create(vk::Device device, const vk::Format surface_format) {
+void PostProcessingPass::Create(vk::Device device, const vk::Format surface_format, bool interpolation) {
     boost::container::static_vector<vk::DescriptorSetLayoutBinding, 2> bindings{
         {
             .binding = 0,
@@ -25,6 +26,9 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
         },
     };
 
+    if (interpolation) bindings.push_back({
+        .binding=1,.descriptorType=vk::DescriptorType::eCombinedImageSampler,
+        .descriptorCount=1,.stageFlags=vk::ShaderStageFlagBits::eFragment});
     const vk::DescriptorSetLayoutCreateInfo desc_layout_ci{
         .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
         .bindingCount = static_cast<u32>(bindings.size()),
@@ -44,7 +48,7 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
     ASSERT(vs_module);
     SetObjectName(device, vs_module, "fs_tri.vert");
 
-    const auto& fs_module = CompileSPV(POST_PROCESS_FRAG, device);
+    const auto fs_module = CompileSPV(interpolation ? std::span<const u32>{XCLIPSE_INTERPOLATE_FRAG} : std::span<const u32>{POST_PROCESS_FRAG}, device);
     ASSERT(fs_module);
     SetObjectName(device, fs_module, "post_process.frag");
 
@@ -182,7 +186,7 @@ void PostProcessingPass::Create(vk::Device device, const vk::Format surface_form
 }
 
 void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
-                                vk::Extent2D input_size, Frame& frame, Settings settings) {
+                                vk::Extent2D input_size, Frame& frame, Settings settings, vk::ImageView previous) {
     if (EmulatorSettings.IsVkHostMarkersEnabled()) {
         cmdbuf.beginDebugUtilsLabelEXT(vk::DebugUtilsLabelEXT{
             .pLabelName = "Host/Post processing",
@@ -220,7 +224,7 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
         .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
     };
 
-    const std::array set_writes{
+    boost::container::static_vector<vk::WriteDescriptorSet, 2> set_writes{
         vk::WriteDescriptorSet{
             .dstSet = VK_NULL_HANDLE,
             .dstBinding = 0,
@@ -231,6 +235,10 @@ void PostProcessingPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
         },
     };
 
+    const vk::DescriptorImageInfo history_info{*sampler,previous,vk::ImageLayout::eShaderReadOnlyOptimal};
+    if (previous) set_writes.push_back({
+        .dstBinding=1,.descriptorCount=1,.descriptorType=vk::DescriptorType::eCombinedImageSampler,
+        .pImageInfo=&history_info});
     cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline);
 
     const std::array viewports = {

@@ -60,6 +60,8 @@ jobs:
           /tmp/xclipse-eop
           c++ -std=c++20 -O2 -Wall -Wextra gow3_pc/tests/test_xclipse_bc45_layout.cpp -o /tmp/xclipse-layout
           /tmp/xclipse-layout
+          cc -std=c11 -O2 -Wall -Wextra gow3_pc/tests/test_tlou_bitmap.c -o /tmp/tlou-bitmap
+          /tmp/tlou-bitmap
       - name: Preflight translations, default language and offline artwork
         run: |
           python3 - <<'PY'

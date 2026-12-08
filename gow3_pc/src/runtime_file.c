@@ -452,8 +452,15 @@ static ssize_t host_write(int h,const void *buffer,uint64_t size) { return write
  * goes through the handler, which unprotects it (and records the upcoming write). */
 static void touch_for_write(void *buffer,uint64_t size) {
     if (!size) return;
-    uintptr_t p=(uintptr_t)buffer & ~(uintptr_t)4095, end=(uintptr_t)buffer+size;
-    for (; p<end; p+=4096) {
+    // Android may use 16 KiB host pages. Touch once per actual kernel page
+    // (the guest tracking granularity is 16 KiB), never beyond the buffer.
+    uintptr_t step=4096;
+#ifdef __ANDROID__
+    const int host_page=getpagesize();
+    if (host_page==16384) step=16384;
+#endif
+    uintptr_t p=(uintptr_t)buffer & ~(step-1), end=(uintptr_t)buffer+size;
+    for (; p<end; p+=step) {
         volatile unsigned char *b=(volatile unsigned char *)(p<(uintptr_t)buffer ? (uintptr_t)buffer : p);
         *b=*b;
     }
@@ -493,7 +500,9 @@ static int64_t do_read(int fd,void *buffer,uint64_t size) {
     touch_for_write(buffer,size);
     uint64_t touched=file_now_ns();
     ssize_t n=host_read(h,buffer,size);
+    const int read_error=errno;
     note_read(fd,started,touched,n);
+    errno=read_error;
     if (file_traced(fd) && file_trace_line())
         printf("File trace: read(fd %d, %llu) -> %lld (errno %d)\n",fd,(unsigned long long)size,(long long)n,n<0 ? errno : 0);
     if (n<0) { if (audio_trace()) printf("Audio trace: read(fd %d, %llu) failed, errno %d\n",fd,(unsigned long long)size,errno); return -errno; }
@@ -507,7 +516,9 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
     touch_for_write(buffer,size);
     uint64_t touched=file_now_ns();
     ssize_t n=pread(h,buffer,size,offset);
+    const int read_error=errno;
     note_read(fd,started,touched,n);
+    errno=read_error;
     if (file_traced(fd) && file_trace_line())
         printf("File trace: pread(fd %d, %llu @%lld) -> %lld (errno %d)\n",fd,(unsigned long long)size,
                (long long)offset,(long long)n,n<0 ? errno : 0);

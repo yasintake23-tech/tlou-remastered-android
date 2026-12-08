@@ -8,6 +8,7 @@
  * encode 40-bit addresses, so host-default 0x7f... addresses would not fit. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "tlou_bitmap.h"
 #include "tlou_backing_span_copy.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -160,7 +161,7 @@ typedef void (*GpuRange)(uintptr_t address, uint64_t size);
 static GpuRange hook_map, hook_unmap, hook_invalidate;
 enum { HOOK_MAP, HOOK_UNMAP, HOOK_INVALIDATE };
 typedef struct { int kind; uintptr_t address; uint64_t size; } PendingHook;
-static PendingHook *pending; static size_t pending_count, pending_capacity;
+static PendingHook *pending; static size_t pending_head, pending_count, pending_capacity;
 static size_t allocations, maps, flexible_maps, protects, queries;
 static uint64_t live_bytes, flexible_bytes;
 
@@ -412,37 +413,37 @@ static void queue_hook(int kind, uintptr_t address, uint64_t size) {
         if (capacity<pending_capacity || capacity>SIZE_MAX/sizeof(*pending)) {
             fputs("STOP: GPU hook queue capacity overflow\n",stderr); exit(21);
         }
-        PendingHook *next=realloc(pending,capacity*sizeof(*pending));
+        PendingHook *next=malloc(capacity*sizeof(*pending));
         if (!next) { fputs("STOP: GPU hook queue allocation failed\n",stderr); exit(21); }
-        pending=next; pending_capacity=capacity;
+        for (size_t i=0;i<pending_count;++i)
+            next[i]=pending[(pending_head+i)%pending_capacity];
+        free(pending); pending=next; pending_capacity=capacity; pending_head=0;
     }
-    pending[pending_count++]=(PendingHook){kind,address,size};
+    pending[(pending_head+pending_count)%pending_capacity]=(PendingHook){kind,address,size};
+    ++pending_count;
 }
 /* Runs queued GPU notifications; callers invoke it after dropping the lock. */
 static void flush_hooks(void) {
     for (;;) {
         write_lock();
         if (!pending_count) { write_unlock(); return; }
-        PendingHook h=pending[0];
-        memmove(pending,pending+1,--pending_count*sizeof(*pending));
+        PendingHook h=pending[pending_head];
+        pending_head=(pending_head+1)%pending_capacity;
+        if (!--pending_count) pending_head=0;
         GpuRange hook = h.kind==HOOK_MAP ? hook_map : h.kind==HOOK_UNMAP ? hook_unmap : hook_invalidate;
         write_unlock();
         if (hook) hook(h.address,h.size);
     }
 }
-static int flex_test(uint64_t page) { return (int)((flex_bitmap[page/64]>>(page%64))&1); }
 static void flex_set(uint64_t first, uint64_t count, int used) {
-    for (uint64_t p=first;p<first+count;++p) {
-        if (used) flex_bitmap[p/64]|=UINT64_C(1)<<(p%64); else flex_bitmap[p/64]&=~(UINT64_C(1)<<(p%64));
-    }
+    tlou_bitmap_set(flex_bitmap,first,count,used);
 }
 static uint64_t flex_alloc(uint64_t size) {
-    uint64_t pages=size/PAGE, total=FLEX_SPAN/PAGE, run=0;
-    for (uint64_t p=0;p<total;++p) {
-        run = flex_test(p) ? 0 : run+1;
-        if (run==pages) { flex_set(p+1-pages,pages,1); return POOL_SIZE+(p+1-pages)*PAGE; }
-    }
-    return UINT64_MAX;
+    const uint64_t pages=size/PAGE, total=FLEX_SPAN/PAGE;
+    const uint64_t first=tlou_bitmap_find(flex_bitmap,total,pages);
+    if (first==UINT64_MAX) return UINT64_MAX;
+    flex_set(first,pages,1);
+    return POOL_SIZE+first*PAGE;
 }
 static void flex_free(uint64_t phys, uint64_t size) {
     flex_set((phys-POOL_SIZE)/PAGE,size/PAGE,0);
