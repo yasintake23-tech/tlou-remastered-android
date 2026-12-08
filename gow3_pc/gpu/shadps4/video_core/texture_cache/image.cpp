@@ -688,6 +688,33 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
             format_info.usage = usage_flags;
         }
     }
+    // Xclipse diagnostic: probe sampled-only configurations without changing the backing.
+#ifdef __ANDROID__
+    if (info.props.is_block &&
+        image_format_properties.result == vk::Result::eErrorFormatNotSupported &&
+        std::strstr(instance.GetPhysicalDevice().getProperties().deviceName.data(), "Xclipse")) {
+        static std::atomic<unsigned> probe_count{0};
+        if (probe_count.fetch_add(1, std::memory_order_relaxed) < 32) {
+            auto probe = format_info;
+            probe.usage = vk::ImageUsageFlagBits::eTransferSrc |
+                          vk::ImageUsageFlagBits::eTransferDst |
+                          vk::ImageUsageFlagBits::eSampled;
+            probe.flags = flags;
+            const auto sampled = instance.GetPhysicalDevice().getImageFormatProperties2(probe);
+            probe.flags &= ~vk::ImageCreateFlagBits::eBlockTexelViewCompatible;
+            const auto no_block = instance.GetPhysicalDevice().getImageFormatProperties2(probe);
+            probe.flags &= ~vk::ImageCreateFlagBits::eExtendedUsage;
+            const auto no_extended = instance.GetPhysicalDevice().getImageFormatProperties2(probe);
+            probe.flags &= ~vk::ImageCreateFlagBits::eMutableFormat;
+            const auto basic = instance.GetPhysicalDevice().getImageFormatProperties2(probe);
+            LOG_WARNING(Render_Vulkan,
+                        "Xclipse BC probe {}: sampled={} no_block={} no_extended={} basic={}",
+                        vk::to_string(supported_format), vk::to_string(sampled.result),
+                        vk::to_string(no_block.result), vk::to_string(no_extended.result),
+                        vk::to_string(basic.result));
+        }
+    }
+#endif
     if (image_format_properties.result == vk::Result::eErrorFormatNotSupported) {
         LOG_ERROR(Render_Vulkan, "image format {} type {} is not supported (flags {}, usage {})",
                   vk::to_string(supported_format), vk::to_string(format_info.type),
