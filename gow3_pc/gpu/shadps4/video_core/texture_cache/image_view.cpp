@@ -144,6 +144,11 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         }
     }
 
+    if (image.decoded_bc) {
+        ASSERT_MSG(!info.is_storage && info.format == image.info.pixel_format,
+                   "Xclipse decoded BC cannot expose writable or reinterpreted views");
+        format = image.backing->image.image_ci.format;
+    }
     const vk::ImageViewCreateInfo image_view_ci = {
         .pNext = &usage_ci,
         .image = image.GetImage(),

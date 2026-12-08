@@ -48,6 +48,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - name: Xclipse BC decoder regression tests
+        run: |
+          c++ -std=c++20 -O2 -Wall -Wextra gow3_pc/tests/test_xclipse_bc_decode.cpp -o /tmp/xclipse-bc-test
+          /tmp/xclipse-bc-test
+          c++ -std=c++20 -O2 -Wall -Wextra gow3_pc/tests/test_xclipse_bc_formats.cpp -o /tmp/xclipse-bc-formats
+          /tmp/xclipse-bc-formats
       - name: Preflight translations, default language and offline artwork
         run: |
           python3 - <<'PY'
@@ -184,6 +190,11 @@ jobs:
             mkdir -p "$(dirname "$key")"
             keytool -genkeypair -keystore "$key" -alias tlou-bionic -storepass TLOU-Bionic-development -keypass TLOU-Bionic-development -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Xclipse Test Build"
           fi
+      - name: Restore pinned AOT compiler archive
+        uses: actions/cache@v4
+        with:
+          path: out/android-bionic/aot-tso-compiler
+          key: tlou-xclipse-aot-compiler-v1-${{ runner.os }}-${{ hashFiles('android/aot/**', 'android/bionic/stage_aot_compiler.sh') }}
       - name: Assemble and sign actual TLOU Bionic APK
         if: ${{ !contains(github.event.head_commit.message, '[native-only]') }}
         shell: bash -el {0}

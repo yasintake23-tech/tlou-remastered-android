@@ -1,0 +1,5 @@
+# Xclipse V0.2 experimental compatibility build
+
+Samsung Xclipse system driver only; no RADV changes. Unsupported sampled 2D BC4/BC5 UNORM, BC6H and BC7 are converted to uncompressed host images using the existing GPU detiler and a synchronous CPU readback/decode/upload. Guest layout is unchanged. The reference path is deliberately not advertised as a performance optimization: it may cause substantial streaming stalls. GPU writable/reinterpreted BC views and compressed readback are not implemented and are rejected rather than silently corrupting data. The environment variable GOW3_XCLIPSE_BC_FALLBACK=0 disables the experimental substitution. No AOT compiler policy changes. Host image allocation size is counted for decoded images.
+
+Decoder: iOrange/bcdec v0.985, Git blob 553c3ec5a8b99082956f6b2118d508ae384feb23, MIT license retained in the original header. Regression vectors run before full native compilation. Real Xclipse device testing is required; no claim of stable FPS or complete graphics correctness. AOT compiler archive cache is keyed by source hashes; no signing changes.

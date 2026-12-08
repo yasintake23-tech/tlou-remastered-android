@@ -26,6 +26,7 @@
 #include "video_core/texture_cache/texture_cache.h"
 #include "gow3_prompts.h"
 #include "video_core/texture_cache/tile_manager.h"
+#include "video_core/texture_cache/xclipse_bc_formats.h"
 
 // src/runtime_videodec.c: the last decoded video frame buffer (diagnostics).
 extern "C" volatile unsigned long long runtime_video_frame_lo, runtime_video_frame_hi;
@@ -1356,6 +1357,7 @@ ImageView& TextureCache::FindTexture(ImageId image_id, const ImageDesc& desc, Vi
                                      bool refresh) {
     Image& image = slot_images[image_id];
     if (desc.type == BindingType::Storage) {
+        ASSERT_MSG(!image.decoded_bc, "Xclipse decoded BC is sampled-only");
         image.flags |= ImageFlagBits::GpuModified;
         if (readback_linear_images && (!image.info.props.is_tiled || image.info.size.width <= 8) &&
             image.info.guest_address != 0) {
@@ -1576,6 +1578,54 @@ void TextureCache::RefreshImage(Image& image) {
     const auto [in_buffer, in_offset] =
         buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);
     const auto [buffer, offset] = tile_manager.DetileImage(in_buffer, in_offset, image.info);
+    if (image.decoded_bc) {
+        using Xclipse::BC;
+        BC f = BC::Four;
+        switch (image.info.pixel_format) {
+        case vk::Format::eBc5UnormBlock: f = BC::Five; break;
+        case vk::Format::eBc6HSfloatBlock: f = BC::SixSigned; break;
+        case vk::Format::eBc6HUfloatBlock: f = BC::SixUnsigned; break;
+        case vk::Format::eBc7SrgbBlock:
+        case vk::Format::eBc7UnormBlock: f = BC::Seven; break;
+        default: break;
+        }
+        // Read the result of the existing GPU detiler, not raw tiled guest bytes.
+        // Hold this staging allocation across Finish; no GPU work reads decoded output yet.
+        auto& pool = runtime.GetStagingPool();
+        const auto input = pool.Request(image.info.guest_size, MemoryType::HostCached, 16, true);
+        const vk::BufferCopy region{offset, input.offset, image.info.guest_size};
+        runtime.CopyBuffer(buffer, input.buffer, std::span{&region, 1});
+        scheduler.Finish();
+        input.Invalidate();
+        ASSERT_MSG(input.mapped, "Xclipse BC readback not mapped");
+        for (auto copy : image_copies) {
+            const auto& mip = image.info.mips_layout[copy.imageSubresource.mipLevel];
+            const u64 w = copy.imageExtent.width, h = copy.imageExtent.height;
+            const u64 slice_out = w * h * Xclipse::PixelBytes(f);
+            const u64 slice_in = mip.size / num_layers;
+            ASSERT_MSG(num_layers && mip.size % num_layers == 0 &&
+                       u64(mip.offset) + mip.size <= input.size &&
+                       slice_out && slice_out <= (64ULL << 20),
+                       "Xclipse BC invalid or oversized mip");
+            // One layer at a time limits temporary allocation pressure.
+            for (u32 layer = 0; layer < num_layers; ++layer) {
+                const auto output = pool.Request(slice_out, MemoryType::HostUncached, 16);
+                ASSERT_MSG(output.mapped && Xclipse::DecodeSlice(f,
+                    input.mapped + mip.offset + slice_in * layer, slice_in,
+                    (mip.pitch + 3) / 4, w, h, output.mapped, output.size),
+                    "Xclipse BC invalid detiled mip layout");
+                output.Flush();
+                copy.bufferOffset = output.offset;
+                copy.bufferRowLength = 0;
+                copy.bufferImageHeight = 0;
+                copy.imageSubresource.baseArrayLayer = layer;
+                copy.imageSubresource.layerCount = 1;
+                runtime.UploadImage(&image, output.buffer, std::span{&copy, 1});
+            }
+        }
+        pool.FreeDeferred(input);
+        return;
+    }
     for (auto& copy : image_copies) {
         copy.bufferOffset += offset;
     }

@@ -149,6 +149,7 @@ struct Image {
 
     /// gow3: host memory the image holds, spare layers included.
     u64 MemoryBytes() const {
+        if (decoded_bc && backing) return GetHostImageSize();
         if (vk_layers <= info.resources.layers || info.resources.layers == 0) {
             return info.guest_size;
         }
@@ -173,6 +174,7 @@ public:
         u32 depth_target : 1;
         u32 vo_surface : 1;
     } usage{};
+    bool decoded_bc = false; ///< Xclipse sampled-only host representation
     bool scene_proxy = false; ///< gow3: SceneTargets holds a reduced-size proxy of it
     VAddr track_addr = 0;
     VAddr track_addr_end = 0;

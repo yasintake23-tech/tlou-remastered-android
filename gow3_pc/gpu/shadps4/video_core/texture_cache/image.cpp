@@ -664,7 +664,7 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
     }
 
     constexpr auto tiling = vk::ImageTiling::eOptimal;
-    const auto supported_format = instance.GetSupportedFormat(info.pixel_format, format_features);
+    auto supported_format = instance.GetSupportedFormat(info.pixel_format, format_features);
     vk::PhysicalDeviceImageFormatInfo2 format_info{
         .format = supported_format,
         .type = ConvertImageType(info.type),
@@ -712,6 +712,49 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
                         vk::to_string(supported_format), vk::to_string(sampled.result),
                         vk::to_string(no_block.result), vk::to_string(no_extended.result),
                         vk::to_string(basic.result));
+        }
+    }
+#endif
+#ifdef __ANDROID__
+    // Keep guest layout and compressed bytes intact; only substitute the sampled host image.
+    if (info.props.is_block && !info.props.is_volume && info.num_samples == 1 &&
+        ConvertImageType(info.type) == vk::ImageType::e2D &&
+        image_format_properties.result == vk::Result::eErrorFormatNotSupported &&
+        std::strstr(instance.GetPhysicalDevice().getProperties().deviceName.data(), "Xclipse")) {
+        const char* enabled = std::getenv("GOW3_XCLIPSE_BC_FALLBACK");
+        vk::Format decoded = vk::Format::eUndefined;
+        if (!enabled || enabled[0] != '0') {
+            switch (info.pixel_format) {
+            case vk::Format::eBc4UnormBlock: decoded = vk::Format::eR8Unorm; break;
+            case vk::Format::eBc5UnormBlock: decoded = vk::Format::eR8G8Unorm; break;
+            case vk::Format::eBc6HSfloatBlock:
+            case vk::Format::eBc6HUfloatBlock: decoded = vk::Format::eR16G16B16A16Sfloat; break;
+            case vk::Format::eBc7SrgbBlock: decoded = vk::Format::eR8G8B8A8Srgb; break;
+            case vk::Format::eBc7UnormBlock: decoded = vk::Format::eR8G8B8A8Unorm; break;
+            default: break;
+            }
+        }
+        if (decoded != vk::Format::eUndefined) {
+            auto query = format_info;
+            query.format = decoded;
+            query.flags = {};
+            query.usage = vk::ImageUsageFlagBits::eSampled |
+                          vk::ImageUsageFlagBits::eTransferSrc |
+                          vk::ImageUsageFlagBits::eTransferDst;
+            const auto result = instance.GetPhysicalDevice().getImageFormatProperties2(query);
+            if (result.result == vk::Result::eSuccess) {
+                decoded_bc = true;
+                flags = query.flags;
+                usage_flags = query.usage;
+                format_features = FormatFeatureFlags(usage_flags);
+                supported_format = decoded;
+                format_info = query;
+                image_format_properties = result;
+                static std::atomic<unsigned> logged{0};
+                if (logged.fetch_add(1, std::memory_order_relaxed) < 32)
+                    LOG_WARNING(Render_Vulkan, "Xclipse decoded BC {} -> {}",
+                                vk::to_string(info.pixel_format), vk::to_string(decoded));
+            }
         }
     }
 #endif

@@ -126,7 +126,7 @@ static void CheckImageCopies(const char* what, const VideoCore::Image& image,
         const u32 width = std::max(image.info.size.width >> level, 1u);
         const u32 height = std::max(image.info.size.height >> level, 1u);
         const u32 depth = std::max(image.info.size.depth >> level, 1u);
-        const u64 size = BufferImageCopySize(copy, image.info.pixel_format);
+        const u64 size = BufferImageCopySize(copy, image.decoded_bc ? image.backing->image.image_ci.format : image.info.pixel_format);
         const bool past_buffer = copy.bufferOffset + size > buffer.SizeBytes();
         const bool past_image =
             level >= image.info.resources.levels ||
@@ -376,7 +376,7 @@ void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
         Transit(dst, vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits2::eCopy,
                 vk::AccessFlagBits2::eTransferWrite);
     for (const auto& copy : upload_copies) {
-        const auto copy_size = BufferImageCopySize(copy, dst->info.pixel_format);
+        const auto copy_size = BufferImageCopySize(copy, dst->decoded_bc ? dst->backing->image.image_ci.format : dst->info.pixel_format);
         needs_flush |= IsBufferAccessed(src, copy.bufferOffset, copy_size);
     }
     if (needs_flush) {
@@ -395,7 +395,7 @@ void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
     });
 
     for (const auto& copy : upload_copies) {
-        const auto copy_size = BufferImageCopySize(copy, dst->info.pixel_format);
+        const auto copy_size = BufferImageCopySize(copy, dst->decoded_bc ? dst->backing->image.image_ci.format : dst->info.pixel_format);
         AccessBuffer(src, copy.bufferOffset, copy_size, vk::PipelineStageFlagBits2::eCopy,
                      vk::AccessFlagBits2::eTransferRead);
     }
@@ -405,6 +405,8 @@ void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
 
 void Runtime::CopyAliasImage(VideoCore::Image* src, VideoCore::Image* dst,
                              const vk::Extent3D& extent) {
+    ASSERT_MSG(!src->decoded_bc && !dst->decoded_bc,
+               "Xclipse decoded BC does not support GPU-written aliases");
     SetBackingSamples(src, src->info.num_samples);
     SetBackingSamples(dst, dst->info.num_samples);
     scheduler.EndRendering();
@@ -432,6 +434,7 @@ void Runtime::CopyAliasImage(VideoCore::Image* src, VideoCore::Image* dst,
 
 void Runtime::DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
                             std::span<const vk::BufferImageCopy> download_copies) {
+    ASSERT_MSG(!src->decoded_bc, "Xclipse decoded BC cannot be downloaded as compressed guest bytes");
     SetBackingSamples(src, src->info.num_samples);
     scheduler.EndRendering();
     const TransferMark mark{*this, "image download", *src};
@@ -466,6 +469,9 @@ void Runtime::DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
 }
 
 void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
+    ASSERT_MSG(src->decoded_bc == dst->decoded_bc &&
+               (!src->decoded_bc || src->backing->image.image_ci.format == dst->backing->image.image_ci.format),
+               "Xclipse decoded BC image copy requires matching host representations");
     const u32 num_mips = std::min(src->info.resources.levels, dst->info.resources.levels);
 
     // Format mismatch warning (safe but useful)
@@ -588,6 +594,7 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
 }
 
 void Runtime::CopyImageWithBuffer(VideoCore::Image* src,VideoCore::Image* dst) {
+    ASSERT_MSG(!src->decoded_bc && !dst->decoded_bc, "Xclipse decoded BC buffer alias unsupported");
     SetBackingSamples(dst,dst->info.num_samples,false);
     SetBackingSamples(src,src->info.num_samples);
     const auto describe=[](const VideoCore::Image& image) {
