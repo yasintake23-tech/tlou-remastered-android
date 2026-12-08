@@ -174,6 +174,7 @@ public:
         u32 depth_target : 1;
         u32 vo_surface : 1;
     } usage{};
+    u64 cache_accounted_bytes = 0; ///< stable charge until unregister/grow
     bool decoded_bc = false; ///< Xclipse sampled-only host representation
     bool scene_proxy = false; ///< gow3: SceneTargets holds a reduced-size proxy of it
     VAddr track_addr = 0;

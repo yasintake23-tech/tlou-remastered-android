@@ -158,6 +158,19 @@ public final class TlouDevicePolicyTest {
         e=env();e.put("TLOU_AOT_SPLIT_PRIME","1");
         ok("unchanged".equals(TlouDevicePolicy.configureCortexPerformance(e,"Adreno 750")),
             "preserve Oryon policy even if renderer is misreported");
+        e=env();e.put("GOW3_FPS_LIMIT","60");e.put("GOW3_VBLANK_HZ","60");
+        ok("xclipse-v4-stability".equals(TlouDevicePolicy.configureXclipse(
+            e,8L<<30,"ANGLE ((Samsung Xclipse 540) on Vulkan)","")),"Xclipse profile");
+        ok("1".equals(e.get("GOW3_XCLIPSE_LOW_RAM")) &&
+            "0".equals(e.get("GOW3_ASYNC_SHADERS")) &&
+            "30".equals(e.get("GOW3_FPS_LIMIT")) &&
+            "60".equals(e.get("GOW3_VBLANK_HZ")),"safe pacing and shader policy");
+        e=env();
+        ok("unchanged".equals(TlouDevicePolicy.configureXclipse(e,8L<<30,
+            "Samsung Xclipse 540","/custom/radv.so")) && e.isEmpty(),"custom driver untouched");
+        e=env();
+        ok("unchanged".equals(TlouDevicePolicy.configureXclipse(e,12L<<30,
+            "Samsung Xclipse 540","")) && e.isEmpty(),"12GB profile untouched");
         System.out.println("TlouDevicePolicyTest: PASS (A740 UBWC, 720p all SoCs, Oryon automatic, A6xx/A8xx memory, 8 GB RAM)");
     }
 }

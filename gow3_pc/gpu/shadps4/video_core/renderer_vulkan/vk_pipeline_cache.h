@@ -191,6 +191,8 @@ public:
     static std::span<const Shader::Info* const> PendingStages(const void* build);
     static const GraphicsPipeline* WaitPending(const void* build);
     void ReleasePendingBuilds();
+    bool XclipseTrimDue(); // stage A only
+    void TrimXclipsePipelines(); // after draining draw/record queues
 
     const ComputePipeline* GetComputePipeline(bool allow_split64 = true);
 

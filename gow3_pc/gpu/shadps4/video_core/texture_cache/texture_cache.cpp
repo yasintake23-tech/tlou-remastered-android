@@ -26,6 +26,7 @@
 #include "video_core/texture_cache/texture_cache.h"
 #include "gow3_prompts.h"
 #include "video_core/texture_cache/tile_manager.h"
+#include "video_core/renderer_vulkan/xclipse_memory_policy.h"
 #include "video_core/texture_cache/xclipse_bc_formats.h"
 
 // src/runtime_videodec.c: the last decoded video frame buffer (diagnostics).
@@ -1033,13 +1034,16 @@ bool TextureCache::GrowDepthLayers(ImageId image_id, const ImageInfo& grown) {
         return false;
     }
     // The registration follows the new size: memory, pages, and lookup results (generation).
-    const u64 old_memory = Common::AlignUp(image.MemoryBytes(), 1024);
+    const u64 old_memory = image.cache_accounted_bytes;
     image.GrowLayers(grown);
     // Like a depth image created through overlap resolution: not cleared on first use.
     image.info.meta_info.htile_clear_mask = 0;
     const u64 new_memory = Common::AlignUp(image.MemoryBytes(), 1024);
-    total_used_memory += new_memory - old_memory;
-    Gow3Stats::image_bytes += new_memory - old_memory;
+    const u64 charge = std::max(new_memory, old_memory);
+    total_used_memory += charge - old_memory;
+    registered_image_bytes.fetch_add(charge - old_memory, std::memory_order_relaxed);
+    image.cache_accounted_bytes = charge;
+    Gow3Stats::image_bytes += charge - old_memory;
     ++registry_generation;
     ForEachPage(image.info.guest_address, image.info.guest_size, [this, image_id](u64 page) {
         auto& ids = page_table[page];
@@ -1583,7 +1587,7 @@ void TextureCache::RefreshImage(Image& image) {
         static std::atomic<u64> cpu_bc_uploads{0};
         const auto bc_count=cpu_bc_uploads.fetch_add(1,std::memory_order_relaxed)+1;
         if (bc_count<=16 || bc_count%128==0)
-            LOG_INFO(Render_Vulkan,"Xclipse BC CPU fallback count={} format={} bytes={}",
+            LOG_WARNING(Render_Vulkan,"Xclipse BC CPU fallback count={} format={} bytes={}",
                      bc_count,vk::to_string(image.info.pixel_format),image.info.guest_size);
         using Xclipse::BC;
         BC f = BC::Four;
@@ -1667,8 +1671,12 @@ void TextureCache::RegisterImage(ImageId image_id) {
                "Trying to register an already registered image");
     image.flags |= ImageFlagBits::Registered;
     ++registry_generation;
-    total_used_memory += Common::AlignUp(image.MemoryBytes(), 1024);
-    Gow3Stats::image_bytes += Common::AlignUp(image.MemoryBytes(), 1024);
+    image.cache_accounted_bytes = Common::AlignUp(image.MemoryBytes(), 1024);
+    if (Vulkan::XclipseMemory::Enabled())
+        image.cache_accounted_bytes = std::max<u64>(image.cache_accounted_bytes, image.GetHostImageSize());
+    total_used_memory += image.cache_accounted_bytes;
+    registered_image_bytes.fetch_add(image.cache_accounted_bytes, std::memory_order_relaxed);
+    Gow3Stats::image_bytes += image.cache_accounted_bytes;
     ++Gow3Stats::images_live;
     image.lru_id = lru_cache.Insert(image_id, gc_tick);
     image.lru_touched_tick = gc_tick;
@@ -1705,8 +1713,12 @@ void TextureCache::UnregisterImage(ImageId image_id) {
     image.flags &= ~ImageFlagBits::Registered;
     ++registry_generation;
     lru_cache.Free(image.lru_id);
-    total_used_memory -= Common::AlignUp(image.MemoryBytes(), 1024);
-    Gow3Stats::image_bytes -= Common::AlignUp(image.MemoryBytes(), 1024);
+    const u64 charge=image.cache_accounted_bytes;
+    // A driver heap report can be lower than our local estimate; avoid wrapping.
+    total_used_memory = total_used_memory>=charge ? total_used_memory-charge : 0;
+    registered_image_bytes.fetch_sub(charge,std::memory_order_relaxed);
+    Gow3Stats::image_bytes -= charge;
+    image.cache_accounted_bytes=0;
     --Gow3Stats::images_live;
     ForEachPage(image.info.guest_address, image.info.guest_size, [this, image_id](u64 page) {
         const auto page_it = page_table.find(page);
@@ -1902,15 +1914,37 @@ void TextureCache::GarbageCollectImages() {
             next_reading = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
         }
     }
+    const bool xclipse=Vulkan::XclipseMemory::Enabled();
+    using XMLevel=Vulkan::XclipseMemory::Level;
+    static Vulkan::XclipseMemory::Sample physical{};
+    static auto next_physical=std::chrono::steady_clock::time_point{};
+    static auto next_report=std::chrono::steady_clock::time_point{};
+    const auto memory_now=std::chrono::steady_clock::now();
+    if (xclipse && memory_now>=next_physical) {
+        physical=Vulkan::XclipseMemory::Read();
+        next_physical=memory_now+std::chrono::milliseconds(500);
+    }
+    const auto live=registered_image_bytes.load(std::memory_order_relaxed);
+    const auto level=xclipse ? Vulkan::XclipseMemory::Classify(live,physical) : XMLevel::Normal;
+    const bool local_pressure=level!=XMLevel::Normal;
+    const bool local_critical=level==XMLevel::Critical;
+    if (xclipse && memory_now>=next_report) {
+        next_report=memory_now+std::chrono::seconds(5);
+        std::printf("Xclipse memory: images=%llu MiB heap=%llu MiB available=%llu MiB valid=%d rss=%llu MiB level=%u\n",
+            (unsigned long long)(live>>20),(unsigned long long)(total_used_memory>>20),
+            (unsigned long long)(physical.available>>20),int(physical.valid),
+            (unsigned long long)(physical.rss>>20),unsigned(level));
+        std::fflush(stdout);
+    }
     // gow3 26 Oct 2026: recycled images (image.cpp ImageRecycler) stay below the critical level
     // and go first at it. Bounded by the pressure level instead (session 36), they were hardly
     // kept: The Last of Us runs right below it (3073 of 3074 MiB), reuse fell from 27-39 to 1-6
     // images per 10 s and image creation in stalled frames doubled (99 -> 205 ms).
-    TrimImageRecycler(total_used_memory >= critical_gc_memory,
-                      total_used_memory < critical_gc_memory
-                          ? critical_gc_memory - total_used_memory
-                          : 0);
-    if (total_used_memory < trigger_gc_memory) {
+    const u64 recycler_room=total_used_memory < critical_gc_memory
+                              ? critical_gc_memory-total_used_memory : 0;
+    TrimImageRecycler(total_used_memory>=critical_gc_memory || local_pressure,
+                      xclipse ? std::min<u64>(recycler_room,32*Vulkan::XclipseMemory::MiB) : recycler_room);
+    if (total_used_memory < trigger_gc_memory && !local_pressure) {
         return;
     }
     std::scoped_lock lock{mutex};
@@ -1920,8 +1954,8 @@ void TextureCache::GarbageCollectImages() {
     size_t num_deletions = 0;
 
     const auto configure = [&](bool allow_aggressive) {
-        pressured = total_used_memory >= pressure_gc_memory;
-        aggresive = allow_aggressive && total_used_memory >= critical_gc_memory;
+        pressured = total_used_memory >= pressure_gc_memory || local_pressure;
+        aggresive = allow_aggressive && (total_used_memory >= critical_gc_memory || local_critical);
         // The generic cache protects 160 frames even at CRITICAL pressure,
         // which is backwards on an 8 GiB A6xx shared Vulkan heap: logs showed
         // 3.2 GiB used against only 2.6 GiB pressure and 0 images evicted.
@@ -1938,10 +1972,13 @@ void TextureCache::GarbageCollectImages() {
         ticks_to_destroy = a6xx_early_gc
             ? (aggresive ? 4 : pressured ? 12 : 16)
             : (aggresive ? 160 : pressured ? 80 : 16);
+        // GC ticks are submissions, not displayed frames.
+        if (xclipse && local_pressure) ticks_to_destroy=aggresive ? 48 : 128;
         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
         num_deletions = a6xx_early_gc
             ? (aggresive ? 96 : pressured ? 32 : 10)
             : (aggresive ? 40 : pressured ? 20 : 10);
+        if (xclipse && local_pressure) num_deletions=aggresive ? 64 : 24;
     };
     const auto clean_up = [&](ImageId image_id) {
         if (num_deletions == 0) {
@@ -1949,6 +1986,13 @@ void TextureCache::GarbageCollectImages() {
         }
         --num_deletions;
         auto& image = slot_images[image_id];
+        // Never discard live GPU-authored contents for the new local budget.
+        if (xclipse && local_pressure &&
+            (True(image.flags & ImageFlagBits::GpuModified) ||
+             image.binding.is_bound || image.binding.is_target)) return false;
+        if (xclipse && local_pressure &&
+            Vulkan::XclipseMemory::Classify(registered_image_bytes.load(std::memory_order_relaxed),physical)==XMLevel::Normal &&
+            total_used_memory < trigger_gc_memory) return true;
         ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
                          ReadbackSource::CacheCleanup);
         const bool download = image.SafeToDownload();
@@ -1969,13 +2013,13 @@ void TextureCache::GarbageCollectImages() {
         }
         ++gc_evictions;
         FreeImage(image_id);
-        if (total_used_memory < critical_gc_memory) {
+        if (total_used_memory < critical_gc_memory && !local_critical) {
             if (aggresive) {
                 num_deletions >>= 2;
                 aggresive = false;
                 return false;
             }
-            if (pressured && total_used_memory < pressure_gc_memory) {
+            if (pressured && total_used_memory < pressure_gc_memory && !local_pressure) {
                 num_deletions >>= 1;
                 pressured = false;
             }
@@ -1987,7 +2031,7 @@ void TextureCache::GarbageCollectImages() {
     configure(false);
     lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
 
-    if (total_used_memory >= critical_gc_memory) {
+    if (total_used_memory >= critical_gc_memory || local_critical) {
         // If we are still over the critical limit, run an aggressive GC
         configure(true);
         lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);

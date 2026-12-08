@@ -444,8 +444,10 @@ public final class GameActivity extends Activity {
             }
             // Light, per-driver comparison. No per-draw GPU profiler and no forced waits.
             env.put("TLOU_DRIVER_WAIT_PROFILE","1");
-            RunLog.write(this,PortSettings.experimentReport(this,env));
             String driver=getSharedPreferences("tlou",MODE_PRIVATE).getString("driver_path", "");
+            String xclipseProfile=TlouDevicePolicy.configureXclipse(env,totalRam,memoryRenderer,driver);
+            RunLog.write(this,"Xclipse stability policy="+xclipseProfile);
+            RunLog.write(this,PortSettings.experimentReport(this,env));
             if(!driver.isEmpty()) {
                 File custom=new File(driver);
                 if(!custom.isFile()) throw new IllegalStateException("Driver selecionado ausente; selecione outro driver no menu");

@@ -389,7 +389,7 @@ bool TileManager::UploadDecodedBC45(Image& image, const Buffer* input, u64 offse
     static std::atomic<u64> count{0};
     const auto n=count.fetch_add(1,std::memory_order_relaxed)+1;
     if (n<=16 || n%128==0)
-        LOG_INFO(Render_Vulkan,"Xclipse BC45 GPU upload count={} channels={} mips={}",
+        LOG_WARNING(Render_Vulkan,"Xclipse BC45 GPU upload count={} channels={} mips={}",
                  n,channels,plans.size());
     return true;
 #else

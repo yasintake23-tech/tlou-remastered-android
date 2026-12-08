@@ -31,6 +31,7 @@
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/renderer_vulkan/xclipse_memory_policy.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
 
@@ -1457,6 +1458,12 @@ bool PipelineCache::StartBackgroundWarmUp() {
             if (unread.contains(name)) {
                 order.push_back(std::move(name));
             }
+        }
+        if (XclipseMemory::Enabled() && order.size()>XclipseMemory::WarmupPipelines) {
+            order.resize(XclipseMemory::WarmupPipelines);
+            warm.total=u32(order.size());
+            warm.in_order=std::min(warm.in_order,warm.total);
+            std::printf("Xclipse warm-up: bounded to %u recent pipelines\n",warm.total);
         }
         warm.order = std::move(order);
         warm.reader_started = reader_started;

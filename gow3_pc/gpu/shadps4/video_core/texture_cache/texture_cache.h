@@ -550,6 +550,7 @@ private:
         return value && value[0] == '1';
     }();
     u64 total_used_memory = 0;
+    std::atomic<u64> registered_image_bytes{0}; // independent of driver heap reports
     u64 gc_evictions = 0, gc_downloads = 0; ///< gow3: pressure report
     std::chrono::steady_clock::time_point gc_report_time{};
     std::chrono::steady_clock::time_point depth_array_report_time{}; ///< gow3: GrowDepthLayers

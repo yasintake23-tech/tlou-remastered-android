@@ -85,6 +85,24 @@ final class TlouDevicePolicy {
         return "shared-fast-cores; bounded-warmup";
     }
 
+    static String configureXclipse(Map<String,String> env,long ram,String renderer,String driver) {
+        String gpu=renderer==null?"":renderer.toLowerCase(Locale.ROOT);
+        if(!isEightGiBClass(ram) || !gpu.contains("xclipse") ||
+                (driver!=null && !driver.isEmpty())) return "unchanged";
+        env.put("GOW3_XCLIPSE_LOW_RAM","1");
+        env.put("TLOU_WARMUP_LIMITED","1");
+        env.put("GOW3_ASYNC_SHADERS","0");
+        env.put("GOW3_STAGING_IDLE_LIMIT_MB","16");
+        env.put("GOW3_STAGING_IDLE_FRAMES","60");
+        env.put("GOW3_GC_HEADROOM_MB","768");
+        // Host presentation pacing only; leave the guest's virtual VBlank unchanged.
+        try {
+            if(Integer.parseInt(env.getOrDefault("GOW3_FPS_LIMIT","60"))>30)
+                env.put("GOW3_FPS_LIMIT","30");
+        } catch(NumberFormatException ignored) {}
+        return "xclipse-v4-stability";
+    }
+
     static boolean isEightGiBClass(long totalMemBytes) {
         // Physical 8 GiB phones usually expose 7.2-8.0 GiB to Android.
         // Excludes 12/16 GiB devices of every GPU generation.

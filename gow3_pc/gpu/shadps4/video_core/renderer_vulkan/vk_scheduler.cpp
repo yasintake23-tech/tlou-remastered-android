@@ -33,6 +33,7 @@
 #include "imgui/renderer/texture_manager.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/xclipse_memory_policy.h"
 #include "video_core/renderer_vulkan/tlou_deferred_signal_wait.h"
 #include "video_core/renderer_vulkan/tlou_host_copy_wait.h"
 #include "gow3_threads.h"
@@ -526,7 +527,9 @@ void Scheduler::RecorderThread(std::stop_token stoken) {
         }
         {
             std::scoped_lock lk{recorder_mutex};
-            free_chunks.push_back(std::move(chunk));
+            // Executed closures are already destroyed. Never release queued or active chunks.
+            if (!XclipseMemory::Enabled() || free_chunks.size()<XclipseMemory::IdleChunks)
+                free_chunks.push_back(std::move(chunk));
             recorder_busy = false;
             if (recorder_queue.empty()) {
                 recorder_idle_cv.notify_all();

@@ -11,6 +11,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/blit_helper.h"
 #include "video_core/texture_cache/image.h"
+#include "video_core/renderer_vulkan/xclipse_memory_policy.h"
 
 #include <vk_mem_alloc.h>
 #include <array>
@@ -331,11 +332,12 @@ public:
         {
             std::scoped_lock lock{mutex};
             room = room_left;
-            if (!all && now < next_check) {
+            const bool over_room=Vulkan::XclipseMemory::Enabled() && held>room_left;
+            if (!all && !over_room && now < next_check) {
                 return;
             }
             next_check = now + std::chrono::seconds(1);
-            while (!items.empty() && (all || now - items.front().kept_at > MaxAge)) {
+            while (!items.empty() && (all || (Vulkan::XclipseMemory::Enabled() && held>room_left) || now - items.front().kept_at > MaxAge)) {
                 dropped.push_back(PopOldest());
             }
             if (now - last_report >= std::chrono::seconds(10) &&

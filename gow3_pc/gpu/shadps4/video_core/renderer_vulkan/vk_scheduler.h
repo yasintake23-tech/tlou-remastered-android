@@ -965,6 +965,7 @@ public:
 
     /// gow3 statistics: sizes of the scheduler's queues (growth over time).
     std::string DebugSizes() {
+        std::scoped_lock lk{recorder_mutex};
         const u64 items = recorder_host_copy_items.exchange(0, std::memory_order_relaxed);
         const u64 groups = recorder_host_copy_groups.exchange(0, std::memory_order_relaxed);
         return std::format("{} pending ops, {} full chunks, {} free chunks, {} queued chunks; "

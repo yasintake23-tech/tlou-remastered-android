@@ -35,6 +35,7 @@
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "shader_recompiler/backend/spirv/tlou_split_compute.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/xclipse_memory_policy.h"
 #include "video_core/renderer_vulkan/tlou_compute_cached_hit_gate.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 
@@ -435,8 +436,8 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     // gow3: the compiler threads always exist; the in-game menu switches async compilation live
     // (Gow3Settings::async_shaders, GOW3_ASYNC_SHADERS at start).
     {
-        const auto count = std::clamp(Gow3Threads::Available() / 2, 1u, 6u);
-        const auto capture_count = std::min(2u, std::max(1u, Gow3Threads::Available() / 4));
+        const auto count = XclipseMemory::Enabled()?2u:std::clamp(Gow3Threads::Available() / 2, 1u, 6u);
+        const auto capture_count = XclipseMemory::Enabled()?1u:std::min(2u, std::max(1u, Gow3Threads::Available() / 4));
         for (unsigned i = 0; i < count; ++i) {
             auto [result, worker_cache] = instance.GetDevice().createPipelineCacheUnique({});
             ASSERT_MSG(result == vk::Result::eSuccess, "Failed to create compiler pipeline cache");
@@ -721,7 +722,7 @@ bool PipelineCache::AsyncCompilation() const {
     // compiling asynchronously. One-shot effects cannot be replayed later.
     // Keep background warm-up and the lossless deferred-draw path available;
     // disallow only the path that explicitly drops a pending draw.
-    return compiler && !sync_compile &&
+    return compiler && !sync_compile && !XclipseMemory::Enabled() &&
            instance.GetDriverID()!=vk::DriverId::eQualcommProprietary &&
            Gow3Settings::Get().async_shaders.load(std::memory_order_relaxed);
 }
@@ -1205,6 +1206,45 @@ const GraphicsPipeline* PipelineCache::WaitPending(const void* build) {
 
 void PipelineCache::ReleasePendingBuilds() {
     pending_keepalive.clear();
+}
+
+bool PipelineCache::XclipseTrimDue() {
+    if (!XclipseMemory::Enabled()) return false;
+    static auto next=std::chrono::steady_clock::time_point{};
+    const auto now=std::chrono::steady_clock::now();
+    if (now<next) return false;
+    next=now+std::chrono::seconds(2);
+    return graphics_pipelines.size()>XclipseMemory::PipelinePressureTarget &&
+        !EmulatorSettings.IsShaderCollect() && !BackgroundWarmupActive();
+}
+
+void PipelineCache::TrimXclipsePipelines() {
+    // Stage A owns map mutation. Caller drained Stage B and recorded closures.
+    // Keep shader programs alive: prepared draws and pipelines reference them.
+    if (!XclipseMemory::Enabled() || !pending_keepalive.empty() || !pending_graphics.empty() ||
+        BackgroundWarmupActive() || EmulatorSettings.IsShaderCollect()) return;
+    const auto sample=XclipseMemory::Read();
+    const auto target=(sample.valid && sample.available<768*XclipseMemory::MiB)
+        ? XclipseMemory::PipelinePressureTarget : XclipseMemory::PipelineTarget;
+    if (graphics_pipelines.size()<=target) return;
+    const u64 now=scheduler.CurrentTick();
+    std::vector<std::pair<u64,GraphicsPipelineKey>> candidates;
+    for (const auto& [key,pipeline]:graphics_pipelines) {
+        if (pipeline && !pipeline->Failed() && XclipseMemory::OldPipeline(now,pipeline->last_use))
+            candidates.emplace_back(pipeline->last_use,key);
+    }
+    std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.first<b.first;});
+    const auto count=std::min<std::size_t>({candidates.size(),graphics_pipelines.size()-target,64});
+    for (std::size_t i=0;i<count;++i) {
+        auto it=graphics_pipelines.find(candidates[i].second);
+        if (it==graphics_pipelines.end()) continue;
+        auto retired=std::move(it.value());
+        graphics_pipelines.erase(it);
+        // Retain all Vulkan handles through the current GPU timeline tick.
+        scheduler.DeferOperation([retired=std::move(retired)]() mutable {retired.reset();});
+    }
+    if (count) std::printf("Xclipse pipelines: retired=%zu live=%zu target=%zu available=%llu MiB\n",
+        count,graphics_pipelines.size(),target,(unsigned long long)(sample.available>>20));
 }
 
 void PipelineCache::DrainPrefetch() {

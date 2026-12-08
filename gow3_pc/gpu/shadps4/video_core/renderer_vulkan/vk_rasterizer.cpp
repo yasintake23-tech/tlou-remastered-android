@@ -3871,6 +3871,12 @@ void Rasterizer::Finish() {
 }
 
 void Rasterizer::EndSubmission() {
+    if (pipeline_cache.XclipseTrimDue()) {
+        // Stage A owns the cache. Do not erase while B uses raw pointers.
+        DrainDrawPipe();
+        scheduler.SyncRecording();
+        pipeline_cache.TrimXclipsePipelines();
+    }
     // gow3 24 Oct 2026: the per-submission upkeep (OnSubmit: the buffer and texture caches, the
     // readbacks, all owned by the draw recording thread while it runs) and the flush run in order
     // on that thread. Draining it first made the GPU command thread wait ~11% of its time in a

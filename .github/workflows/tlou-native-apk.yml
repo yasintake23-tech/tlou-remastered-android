@@ -54,6 +54,8 @@ jobs:
           /tmp/xclipse-bc-test
           c++ -std=c++20 -O2 -Wall -Wextra gow3_pc/tests/test_xclipse_bc_formats.cpp -o /tmp/xclipse-bc-formats
           /tmp/xclipse-bc-formats
+          c++ -std=c++20 -O2 -Wall -Wextra gow3_pc/tests/test_xclipse_memory_policy.cpp -o /tmp/xclipse-memory
+          /tmp/xclipse-memory
       - name: Preflight translations, default language and offline artwork
         run: |
           python3 - <<'PY'
