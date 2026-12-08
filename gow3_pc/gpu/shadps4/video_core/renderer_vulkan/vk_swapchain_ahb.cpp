@@ -412,7 +412,7 @@ bool Swapchain::Present() {
         const u32 sent_offset = crop_pending ? crop_offset : 0;
         const u32 sent_extent = crop_pending ? crop_extent : 0;
         crop_pending = false;
-        if (!client.SendFrame(generation, image_index, frame_counter, width, height,
+        if (!client.SendFrame(generation, image_index, frame_counter | (generated_frame ? (u64{1} << 63) : 0), width, height,
                               fence_fd, sent_offset, sent_extent)) {
             PeerGone();
         }
@@ -425,6 +425,7 @@ bool Swapchain::Present() {
     if (fence_fd >= 0) {
         close(fence_fd);
     }
+    generated_frame = false;
     buffers[image_index].acquire_imported = false;
     return !needs_recreation;
 }

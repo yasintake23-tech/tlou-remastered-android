@@ -206,6 +206,7 @@ final class PortSettings {
         env.put("GOW3_FPS_LIMIT",fpsLimit(context));
         final boolean interpolate=p.getBoolean("frame_interpolation",false);
         env.put("GOW3_XCLIPSE_FRAME_INTERPOLATION",interpolate?"1":"0");
+        env.put("GOW3_ANDROID_FSR1",p.getBoolean("android_fsr1",false)?"1":"0");
         if(interpolate) env.put("GOW3_VSYNC","1");
     }
 

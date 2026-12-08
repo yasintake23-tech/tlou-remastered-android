@@ -163,7 +163,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
     }
 
     // TLOU: Android uses direct presentation until FSR is verified on the device.
-    if (!std::getenv("GOW3_ANDROID_PORT")) {
+    if (!std::getenv("GOW3_ANDROID_PORT") || EmulatorSettingsImpl::Flag("GOW3_ANDROID_FSR1",false)) {
         fsr_pass.Create(device, instance.GetAllocator(), num_images);
     }
     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
@@ -648,7 +648,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // gow3: FSR 1, RCAS and its strength come from the in-game menu, every frame.
     const auto& graphics = Gow3Settings::Get();
     const bool native_android = std::getenv("GOW3_ANDROID_PORT") != nullptr;
-    fsr_settings.enable = !native_android && graphics.fsr1;
+    const bool android_fsr = native_android && EmulatorSettingsImpl::Flag("GOW3_ANDROID_FSR1",false);
+    fsr_settings.enable = android_fsr || (!native_android && graphics.fsr1);
     fsr_settings.use_rcas = !native_android && graphics.rcas;
     fsr_settings.rcas_attenuation = Gow3Graphics::RcasAttenuation(graphics.rcas_strength);
     Gow3Settings::Get().image_width = int(image_size.width);
@@ -659,7 +660,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         fsr_settings.use_rcas &&
         Gow3Graphics::FsrPassRuns(fsr_settings.enable, true, int(image_size.width), int(image_size.height),
                                   int(frame->width), int(frame->height));
-    if (!native_android) {
+    if (android_fsr || !native_android) {
         image_view = fsr_pass.Render(cmdbuf, image_view, image_size, {frame->width, frame->height},
                                      fsr_settings, frame->is_hdr);
     }
@@ -984,9 +985,9 @@ void Presenter::GenerateIntermediate(Frame& current) {
         generated.present_done=fence;
     }
     const bool make=interpolation_valid && elapsed>=std::chrono::milliseconds(32) &&
-                    elapsed<=std::chrono::milliseconds(110) &&
+                    elapsed<=std::chrono::milliseconds(200) &&
                     device.getFenceStatus(generated.present_done)==vk::Result::eSuccess;
-    if (!make && interpolation_valid && elapsed>std::chrono::milliseconds(110)) {
+    if (!make && interpolation_valid && elapsed>std::chrono::milliseconds(200)) {
         // Do not amplify stalls or interpolate across loading screens.
         interpolation_valid=false;
     }
@@ -1239,6 +1240,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame,
     SubmitInfo info{};
     AddImageAcquiredWait(info, swapchain.GetImageAcquiredSemaphore());
     info.AddWait(frame->ready_semaphore, frame->ready_tick);
+#ifdef __ANDROID__
+    swapchain.SetGeneratedFrame(frame == &interpolation_output);
+#endif
     info.AddSignal(swapchain.GetPresentReadySemaphore());
     info.AddSignal(frame->present_done);
     scheduler.Flush(info);

@@ -24,5 +24,6 @@ void main() {
         if(cost<best) {best=cost;result=(a+b)*0.5;}
     }
     // Large motion, occlusion or cuts: prefer current pixels to strong ghosts.
-    color=vec4(mix(result,c,smoothstep(0.09,0.22,best)),1.0);
+    // Preserve sharp edges on disocclusions; avoid blending unrelated pixels.
+    color=vec4(mix(result,c,smoothstep(0.065,0.18,best)),1.0);
 }

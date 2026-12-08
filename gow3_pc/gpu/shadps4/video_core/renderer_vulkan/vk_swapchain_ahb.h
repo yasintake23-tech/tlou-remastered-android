@@ -50,6 +50,10 @@ public:
     bool AcquireNextImage();
     /// Hands the current buffer to the app.
     bool Present();
+    void SetGeneratedFrame(bool value) { generated_frame = value; }
+private:
+    bool generated_frame = false;
+public:
     // Crop rectangle of the game image inside the AHB. Vulkan blits the scene
     // to a centred viewport, leaving black bars already inside the buffer.
     // The Android presentation layer can remove those bars for Fill Screen.

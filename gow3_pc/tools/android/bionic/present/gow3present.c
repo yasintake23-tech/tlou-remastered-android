@@ -196,6 +196,7 @@ static struct {
     uint32_t count;
     AHardwareBuffer* bufs[GOW3_PRESENT_MAX_BUFFERS];
     atomic_ullong frames;
+    atomic_ullong generated_frames;
 } S = {.lock = PTHREAD_MUTEX_INITIALIZER, .server_fd = -1, .conn_fd = -1, .last_set = -1, .wake_fd = -1};
 
 /* ---- lock held for everything below unless noted ---- */
@@ -437,6 +438,7 @@ static void present_frame(const gow3_present_msg* m, int acquire_fd) {
         return; /* a frame of a set we do not have: nothing to show, nothing to release */
     }
     atomic_fetch_add(&S.frames, 1);
+    if (m->frame & (UINT64_C(1)<<63)) atomic_fetch_add(&S.generated_frames,1);
     if (!S.sc || !api.ok) {
         /* No display now (surface lost, app paused): the frame is dropped; its own acquire fence
          * is the release (the game's writes are what the buffer still waits for). */
@@ -679,4 +681,8 @@ JNIEXPORT void JNICALL Java_ro_cobrabm_fexdroid_Gow3Present_nativeShutdown(JNIEn
         S.started = 0;
     }
     pthread_mutex_unlock(&S.lock);
+}
+
+JNIEXPORT jlong JNICALL Java_ro_cobrabm_fexdroid_Gow3Present_nativeGeneratedFrames(JNIEnv* env,jclass cls) {
+    (void)env; (void)cls; return (jlong)atomic_load(&S.generated_frames);
 }

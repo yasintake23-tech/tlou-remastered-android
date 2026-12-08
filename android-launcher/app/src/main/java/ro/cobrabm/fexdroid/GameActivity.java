@@ -72,6 +72,7 @@ public final class GameActivity extends Activity {
     private volatile boolean started;
     private boolean resumed;
     private final FpsMeter fpsMeter=new FpsMeter();
+    private final FpsMeter generatedMeter=new FpsMeter();
     private HudTelemetry hudTelemetry;
     private final GpuTurboSession gpuTurbo=new GpuTurboSession();
     private Boolean lastTurboChoice;
@@ -225,9 +226,12 @@ public final class GameActivity extends Activity {
                 String mode=p.getString("hud_mode","full");
                 double cpu=hudTelemetry==null?Double.NaN:hudTelemetry.cpuPercent();
                 double gpu=hudTelemetry==null?Double.NaN:hudTelemetry.gpuPercent();
-                status.setText(HudPresentation.text(mode,fps,gpu,cpu,true,true));
+                double generated=generatedMeter.sample(Gow3Present.generatedFramesIfLoaded(),now);
+                String hud=HudPresentation.text(mode,fps,gpu,cpu,true,true);
+                if(p.getBoolean("frame_interpolation",false)) hud+=String.format(java.util.Locale.US,"\nReal %.1f | FG %.1f (received)",Math.max(0,fps-generated),generated);
+                status.setText(hud);
             } else {
-                fpsMeter.reset();
+                fpsMeter.reset(); generatedMeter.reset();
                 if(hudTelemetry!=null)hudTelemetry.reset();
             }
         } catch(Throwable e) {android.util.Log.w("TLOU", "HUD sampling unavailable",e);}
@@ -716,14 +720,14 @@ public final class GameActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         resumed=false;
-        fpsMeter.reset();
+        fpsMeter.reset(); generatedMeter.reset();
         if(audio!=null) audio.pause();
     }
 
     @Override protected void onResume() {
         super.onResume();
         resumed=true;
-        fpsMeter.reset();
+        fpsMeter.reset(); generatedMeter.reset();
         getWindow().getDecorView().post(this::immersive);
         if(audio!=null) audio.resume();
     }

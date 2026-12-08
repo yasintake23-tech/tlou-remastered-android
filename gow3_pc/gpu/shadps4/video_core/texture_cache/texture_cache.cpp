@@ -1604,6 +1604,8 @@ void TextureCache::RefreshImage(Image& image) {
         scheduler.Finish();
         input.Invalidate();
         ASSERT_MSG(input.mapped, "Xclipse BC readback not mapped");
+        // Decode all layers of a small mip into one contiguous staging allocation.
+        // The GPU copy uses a tightly packed layer stride; larger mips retain the old path.
         for (auto copy : image_copies) {
             const auto& mip = image.info.mips_layout[copy.imageSubresource.mipLevel];
             const u64 w = copy.imageExtent.width, h = copy.imageExtent.height;
@@ -1613,6 +1615,24 @@ void TextureCache::RefreshImage(Image& image) {
                        u64(mip.offset) + mip.size <= input.size &&
                        slice_out && slice_out <= (64ULL << 20),
                        "Xclipse BC invalid or oversized mip");
+            if (num_layers > 1 && slice_out % 4 == 0 && slice_out <= (8ULL << 20) / num_layers) {
+                const auto output = pool.Request(slice_out * num_layers, MemoryType::HostUncached, 16);
+                ASSERT_MSG(output.mapped, "Xclipse BC batch output not mapped");
+                for (u32 layer = 0; layer < num_layers; ++layer) {
+                    ASSERT_MSG(Xclipse::DecodeSlice(f,
+                        input.mapped + mip.offset + slice_in * layer, slice_in,
+                        (mip.pitch + 3) / 4, w, h, output.mapped + slice_out * layer, slice_out),
+                        "Xclipse BC invalid batched layer");
+                }
+                output.Flush();
+                copy.bufferOffset = output.offset;
+                copy.bufferRowLength = 0;
+                copy.bufferImageHeight = 0;
+                copy.imageSubresource.baseArrayLayer = 0;
+                copy.imageSubresource.layerCount = num_layers;
+                runtime.UploadImage(&image, output.buffer, std::span{&copy, 1});
+                continue;
+            }
             // One layer at a time limits temporary allocation pressure.
             for (u32 layer = 0; layer < num_layers; ++layer) {
                 const auto output = pool.Request(slice_out, MemoryType::HostUncached, 16);

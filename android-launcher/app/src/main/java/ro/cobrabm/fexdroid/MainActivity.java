@@ -300,7 +300,8 @@ public final class MainActivity extends Activity {
                 new String[]{"30 FPS","60 FPS","120 FPS"},
                 new String[]{"30","60","120"},"60");
             toggleSetting(video,"vsync","VSync",true);
-            toggleSetting(video,"frame_interpolation","Frame Generation 2x (experimental)",false);
+            toggleSetting(video,"frame_interpolation","Frame Generation 2.0 (experimental)",false);
+            toggleSetting(video,"android_fsr1","AMD FSR 1 (experimental, restart)",false);
             video.addView(text("Frame Generation: 2x output target, not native FPS. Requires restart; VSync on. May add artifacts or latency.",12,MUTED));
             LinearLayout drivers=card(root,"DRIVER VULKAN");
             driverInfo=text("",12,MUTED);drivers.addView(driverInfo);
