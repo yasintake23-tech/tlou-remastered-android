@@ -227,8 +227,8 @@ public final class GameActivity extends Activity {
                 double cpu=hudTelemetry==null?Double.NaN:hudTelemetry.cpuPercent();
                 double gpu=hudTelemetry==null?Double.NaN:hudTelemetry.gpuPercent();
                 double generated=generatedMeter.sample(Gow3Present.generatedFramesIfLoaded(),now);
-                String hud=HudPresentation.text(mode,fps,gpu,cpu,true,true);
-                if(p.getBoolean("frame_interpolation",false)) hud+=String.format(java.util.Locale.US,"\nReal %.1f | FG %.1f (received)",Math.max(0,fps-generated),generated);
+                android.text.SpannableStringBuilder hud=new android.text.SpannableStringBuilder(HudPresentation.text(mode,fps,gpu,cpu,true,true));
+                if(p.getBoolean("frame_interpolation",false)) hud.append(String.format(java.util.Locale.US,"\nReal %.1f | FG %.1f (received)",Math.max(0,fps-generated),generated));
                 status.setText(hud);
             } else {
                 fpsMeter.reset(); generatedMeter.reset();
