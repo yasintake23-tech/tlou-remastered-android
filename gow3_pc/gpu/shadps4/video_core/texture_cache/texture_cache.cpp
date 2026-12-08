@@ -570,8 +570,9 @@ void TextureCache::InvalidateAlias(Image& image) {
 }
 
 void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
-    if (image.hash == 0) {
-        // Initialize hash
+    if (False(image.flags & ImageFlagBits::MaybeCpuDirty)) {
+        // Capture the complete pre-write contents for each new protection
+        // cycle. An old hash may describe a different upload.
         const u8* addr = std::bit_cast<u8*>(image.info.guest_address);
         image.hash = XXH3_64bits(addr, image.info.guest_size);
     }
@@ -1485,18 +1486,13 @@ void TextureCache::RefreshImage(Image& image) {
     TRACE_HINT(fmt::format("{:x}:{:x}", image.info.guest_address, image.info.guest_size));
 
     if (True(image.flags & ImageFlagBits::MaybeCpuDirty) &&
-        False(image.flags & ImageFlagBits::CpuDirty)) {
-        // The image size should be less than page size to be considered MaybeCpuDirty
-        // So this calculation should be very uncommon and reasonably fast
-        // For now we'll just check up to 64 first pixels
+        False(image.flags & (ImageFlagBits::CpuDirty | ImageFlagBits::GpuDirty))) {
+        // MarkAsMaybeDirty hashes the entire image (one tracked page).
+        // Hash exactly the same range. A prefix can miss changed texels and
+        // comparing hashes of different lengths forces unnecessary uploads.
+        // Never return early when a GPU buffer write also needs uploading.
         const auto addr = std::bit_cast<u8*>(image.info.guest_address);
-        const u32 w = std::min(image.info.size.width, u32(8));
-        const u32 h = std::min(image.info.size.height, u32(8));
-
-        const u32 s_w = image.info.props.is_block ? Common::DivCeil(w, 4u) : w;
-        const u32 s_h = image.info.props.is_block ? Common::DivCeil(h, 4u) : h;
-        const u32 size = s_w * s_h * (image.info.num_bits / 8);
-        const u64 hash = XXH3_64bits(addr, size);
+        const u64 hash = XXH3_64bits(addr, image.info.guest_size);
         if (image.hash == hash) {
             image.flags &= ~ImageFlagBits::MaybeCpuDirty;
             return;
@@ -1919,9 +1915,17 @@ void TextureCache::GarbageCollectImages() {
     static Vulkan::XclipseMemory::Sample physical{};
     static auto next_physical=std::chrono::steady_clock::time_point{};
     static auto next_report=std::chrono::steady_clock::time_point{};
+    static auto last_sample=std::chrono::steady_clock::time_point{};
+    static u64 major_faults_per_sec=0;
     const auto memory_now=std::chrono::steady_clock::now();
     if (xclipse && memory_now>=next_physical) {
-        physical=Vulkan::XclipseMemory::Read();
+        const auto newer=Vulkan::XclipseMemory::Read();
+        if (last_sample.time_since_epoch().count() && newer.major_faults>=physical.major_faults) {
+            const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(memory_now-last_sample).count();
+            if (ms>0) major_faults_per_sec=(newer.major_faults-physical.major_faults)*1000/u64(ms);
+        }
+        physical=newer;
+        last_sample=memory_now;
         next_physical=memory_now+std::chrono::milliseconds(500);
     }
     const auto live=registered_image_bytes.load(std::memory_order_relaxed);
@@ -1930,11 +1934,13 @@ void TextureCache::GarbageCollectImages() {
     const bool local_critical=level==XMLevel::Critical;
     if (xclipse && memory_now>=next_report) {
         next_report=memory_now+std::chrono::seconds(5);
-        std::printf("Xclipse memory: images=%llu MiB heap=%llu MiB available=%llu MiB valid=%d rss=%llu MiB level=%u swap=%llu MiB major-faults=%llu\n",
+        std::printf("Xclipse memory: images=%llu MiB heap=%llu MiB available=%llu MiB valid=%d rss=%llu MiB level=%u swap=%llu MiB major-faults=%llu rate=%llu/s anon=%llu MiB file=%llu MiB shmem=%llu MiB\n",
             (unsigned long long)(live>>20),(unsigned long long)(total_used_memory>>20),
             (unsigned long long)(physical.available>>20),int(physical.valid),
             (unsigned long long)(physical.rss>>20),unsigned(level),
-            (unsigned long long)(physical.swap>>20),(unsigned long long)physical.major_faults);
+            (unsigned long long)(physical.swap>>20),(unsigned long long)physical.major_faults,
+            (unsigned long long)major_faults_per_sec,(unsigned long long)(physical.rss_anon>>20),
+            (unsigned long long)(physical.rss_file>>20),(unsigned long long)(physical.rss_shmem>>20));
         std::fflush(stdout);
     }
     // gow3 26 Oct 2026: recycled images (image.cpp ImageRecycler) stay below the critical level
@@ -1943,7 +1949,10 @@ void TextureCache::GarbageCollectImages() {
     // images per 10 s and image creation in stalled frames doubled (99 -> 205 ms).
     const u64 recycler_room=total_used_memory < critical_gc_memory
                               ? critical_gc_memory-total_used_memory : 0;
-    TrimImageRecycler(total_used_memory>=critical_gc_memory || local_pressure,
+    // Page-in pressure can stay high even with ample MemAvailable. Reclaim
+    // only idle recyclable images in that case, not the active texture set.
+    const bool paging=xclipse && Vulkan::XclipseMemory::PagingPressure(physical,major_faults_per_sec);
+    TrimImageRecycler(total_used_memory>=critical_gc_memory || local_pressure || paging,
                       xclipse ? std::min<u64>(recycler_room,32*Vulkan::XclipseMemory::MiB) : recycler_room);
     if (total_used_memory < trigger_gc_memory && !local_pressure) {
         return;

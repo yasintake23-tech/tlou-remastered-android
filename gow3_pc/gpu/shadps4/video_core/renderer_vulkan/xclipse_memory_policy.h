@@ -17,7 +17,7 @@ inline bool Enabled() {
     return false;
 #endif
 }
-struct Sample { std::uint64_t available=0, rss=0; bool valid=false; std::uint64_t swap=0, major_faults=0; };
+struct Sample { std::uint64_t available=0, rss=0; bool valid=false; std::uint64_t swap=0, major_faults=0; std::uint64_t rss_anon=0, rss_file=0, rss_shmem=0; };
 inline Sample Read() {
     Sample s{};
 #ifdef __ANDROID__
@@ -37,6 +37,9 @@ inline Sample Read() {
             unsigned long long kb=0;
             if (std::sscanf(line,"VmRSS: %llu kB",&kb)==1) s.rss=kb*1024ULL;
             if (std::sscanf(line,"VmSwap: %llu kB",&kb)==1) s.swap=kb*1024ULL;
+            if (std::sscanf(line,"RssAnon: %llu kB",&kb)==1) s.rss_anon=kb*1024ULL;
+            if (std::sscanf(line,"RssFile: %llu kB",&kb)==1) s.rss_file=kb*1024ULL;
+            if (std::sscanf(line,"RssShmem: %llu kB",&kb)==1) s.rss_shmem=kb*1024ULL;
         }
         std::fclose(f);
     }
@@ -46,6 +49,10 @@ inline Sample Read() {
     return s;
 }
 enum class Level { Normal, Pressure, Critical };
+// A conservative secondary hint, never grounds for evicting live guest data.
+constexpr bool PagingPressure(Sample s,std::uint64_t faults_per_sec) {
+    return s.valid && s.swap>=512*MiB && s.available<1536*MiB && faults_per_sec>=1000;
+}
 // Android killed the process despite every V5 sample staying above 384 MiB.
 constexpr bool CriticalPhysical(Sample s) {
     return s.valid && s.available<640*MiB;
@@ -58,15 +65,15 @@ constexpr Level Classify(std::uint64_t images, Sample s) {
 constexpr std::size_t IdleChunks=64, WarmupPipelines=384, PipelineTarget=1536, PipelinePressureTarget=1200;
 constexpr std::size_t PipelineCriticalTarget=768;
 constexpr std::size_t PipelineLimit(Sample s) {
-    if (s.valid && s.available<384*MiB) return PipelineCriticalTarget;
+    if (CriticalPhysical(s)) return PipelineCriticalTarget;
     if (s.valid && s.available<768*MiB) return PipelinePressureTarget;
     return PipelineTarget;
 }
 constexpr std::size_t PipelineBatch(Sample s) {
-    return s.valid && s.available<384*MiB ? 64 : 16;
+    return CriticalPhysical(s) ? 64 : 16;
 }
 constexpr bool OldPipeline(std::uint64_t now,std::uint64_t last, Sample s={}) {
-    const auto age=s.valid && s.available<384*MiB ? 256ULL : 1024ULL;
+    const auto age=CriticalPhysical(s) ? 256ULL : 1024ULL;
     return now>last && now-last>=age;
 }
 constexpr std::uint64_t TextureAge(Level level) {

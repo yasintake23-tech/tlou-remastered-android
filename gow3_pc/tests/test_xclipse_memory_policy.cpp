@@ -17,9 +17,14 @@ int main() {
     assert(IdleChunks*128*1024==8*MiB);
     assert(!OldPipeline(100,101) && !OldPipeline(1023,0) && OldPipeline(1024,0));
     assert(!OldPipeline(1000,744) && OldPipeline(1000,744,{383*MiB,0,true}));
-    assert(PipelineLimit({})==1536 && PipelineLimit({600*MiB,0,true})==1200);
+    assert(PipelineLimit({})==1536 && PipelineLimit({700*MiB,0,true})==1200);
+    assert(PipelineLimit({600*MiB,0,true})==768);
     assert(PipelineLimit({383*MiB,0,true})==768);
-    assert(PipelineBatch({600*MiB,0,true})==16 && PipelineBatch({383*MiB,0,true})==64);
+    assert(PipelineBatch({700*MiB,0,true})==16 && PipelineBatch({600*MiB,0,true})==64);
+    assert(PagingPressure({1300*MiB,300*MiB,true,820*MiB},2000));
+    assert(!PagingPressure({1300*MiB,300*MiB,true,820*MiB},100));
+    assert(!PagingPressure({1700*MiB,300*MiB,true,820*MiB},2000));
+    assert(!PagingPressure({1300*MiB,300*MiB,true,256*MiB},2000));
     assert(TextureAge(Level::Pressure)>TextureAge(Level::Critical));
     assert(TextureBatch(Level::Pressure)<TextureBatch(Level::Critical));
     std::uint64_t size=0,offset=0;

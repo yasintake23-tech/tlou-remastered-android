@@ -1214,7 +1214,7 @@ bool PipelineCache::XclipseTrimDue() {
     const auto now=std::chrono::steady_clock::now();
     if (now<next) return false;
     const auto sample=XclipseMemory::Read();
-    next=now+std::chrono::seconds(sample.valid && sample.available<384*XclipseMemory::MiB?2:5);
+    next=now+std::chrono::seconds(XclipseMemory::CriticalPhysical(sample)?2:5);
     return graphics_pipelines.size()>XclipseMemory::PipelineLimit(sample) &&
         pending_graphics.empty() && !EmulatorSettings.IsShaderCollect() && !BackgroundWarmupActive();
 }

@@ -4,13 +4,11 @@ layout(local_size_x=64) in;
 layout(std430,binding=0) readonly buffer Source { uint src[]; };
 layout(std430,binding=1) writeonly buffer Destination { uint dst[]; };
 layout(std140,binding=2) uniform Params {
-    uvec4 shape; // width in groups of 4, height, layers, channels
-    uvec4 layout_info; // source base dwords, source row blocks, source slice dwords, total groups
+    uvec4 shape; // blocks across, pixel height, layers, channels
+    uvec4 layout_info; // source base dwords, row blocks, slice dwords, total blocks
 } p;
-uint decode_channel(uint base,uint pixel) {
-    uint low=src[base], high=src[base+1];
-    uint bit=16u+3u*pixel;
-    uint idx;
+uint decode_channel(uint low,uint high,uint pixel) {
+    uint bit=16u+3u*pixel, idx;
     if(bit<32u) {
         idx=low>>bit;
         if(bit>29u) idx|=high<<(32u-bit);
@@ -27,19 +25,27 @@ void main() {
     uint id=gl_GlobalInvocationID.x;
     if(id>=p.layout_info.w) return;
     uint groups=p.shape.x, height=p.shape.y, channels=p.shape.w;
-    uint x=id%groups, y=(id/groups)%height, layer=id/(groups*height);
+    uint rows=(height+3u)/4u;
+    uint x=id%groups, y=(id/groups)%rows, layer=id/(groups*rows);
     uint base=p.layout_info.x+layer*p.layout_info.z+
-        ((y/4u)*p.layout_info.y+x)*(2u*channels);
-    uint lo=0u,hi=0u;
-    for(uint i=0u;i<4u;++i) {
-        uint pixel=(y%4u)*4u+i;
-        uint r=decode_channel(base,pixel);
-        if(channels==1u) lo|=r<<(8u*i);
-        else {
-            uint rg=r|(decode_channel(base+2u,pixel)<<8u);
-            if(i<2u) lo|=rg<<(16u*i); else hi|=rg<<(16u*(i-2u));
+        (y*p.layout_info.y+x)*(2u*channels);
+    // One invocation owns the entire 4x4 BC block. Load each endpoint/index
+    // pair once, instead of loading it separately for four pixel rows.
+    uint rl=src[base], rh=src[base+1u], gl=0u, gh=0u;
+    if(channels==2u) {gl=src[base+2u]; gh=src[base+3u];}
+    for(uint row=0u;row<4u && y*4u+row<height;++row) {
+        uint lo=0u,hi=0u;
+        for(uint i=0u;i<4u;++i) {
+            uint pixel=row*4u+i;
+            uint r=decode_channel(rl,rh,pixel);
+            if(channels==1u) lo|=r<<(8u*i);
+            else {
+                uint rg=r|(decode_channel(gl,gh,pixel)<<8u);
+                if(i<2u) lo|=rg<<(16u*i); else hi|=rg<<(16u*(i-2u));
+            }
         }
+        uint out_id=((layer*height+y*4u+row)*groups+x)*channels;
+        dst[out_id]=lo;
+        if(channels==2u) dst[out_id+1u]=hi;
     }
-    dst[id*channels]=lo;
-    if(channels==2u) dst[id*channels+1u]=hi;
 }

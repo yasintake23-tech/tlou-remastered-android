@@ -3029,6 +3029,9 @@ void BufferCache::UpdateLaterSnapshots(VAddr lo, VAddr hi, const u8* pre) {
 }
 
 void BufferCache::RecycleSnapshot(SnapshotBytes& bytes) {
+    const bool xclipse=Vulkan::XclipseMemory::Enabled();
+    const u64 total_limit=xclipse ? 8_MB : SnapshotPoolTotalBytes;
+    const size_t count_limit=xclipse ? 4 : SnapshotPoolCount;
     if (!ReadbackPoolEnabled() || bytes.capacity() == 0 || bytes.capacity() > SnapshotPoolMaxBytes) {
         return;
     }
@@ -3041,9 +3044,9 @@ void BufferCache::RecycleSnapshot(SnapshotBytes& bytes) {
         }
     }
     // Full: it replaces the smallest kept buffer if it is larger (sizes vary little).
-    if (snapshot_pool.size() >= SnapshotPoolCount || kept > SnapshotPoolTotalBytes) {
+    if (snapshot_pool.size() >= count_limit || kept > total_limit) {
         if (snapshot_pool.empty() || snapshot_pool[smallest].capacity() >= bytes.capacity() ||
-            kept - snapshot_pool[smallest].capacity() > SnapshotPoolTotalBytes) {
+            kept - snapshot_pool[smallest].capacity() > total_limit) {
             return;
         }
         snapshot_pool[smallest] = std::move(bytes);

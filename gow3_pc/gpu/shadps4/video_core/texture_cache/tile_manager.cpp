@@ -341,7 +341,7 @@ bool TileManager::UploadDecodedBC45(Image& image, const Buffer* input, u64 offse
         const u64 groups=(w+3)/4, rows=(h+3)/4, pitch=(u64(mip.pitch)+3)/4;
         const u64 slice=mip.size/layers, block_bytes=8*channels;
         const u64 start=offset+mip.offset, aligned=start-start%align, skip=start-aligned;
-        const u64 bytes=groups*h*layers*4*channels, count=groups*h*layers;
+        const u64 bytes=groups*h*layers*4*channels, count=groups*rows*layers;
         if (pitch<groups || ((rows-1)*pitch+groups)*block_bytes>slice ||
             slice%4 || skip%4 || skip+mip.size>limit || !bytes || bytes>(64ULL<<20) ||
             count>u64(instance.GetMaxComputeWorkGroupCountX())*64 ||

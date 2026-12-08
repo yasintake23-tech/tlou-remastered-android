@@ -10,7 +10,12 @@ class EopBatchPolicy {
 public:
     static constexpr std::uint32_t MaxEvents = 12;
     static constexpr std::uint64_t MaxAgeNs = 350000;
+    static constexpr std::uint32_t XclipseMaxEvents = 24;
+    static constexpr std::uint64_t XclipseMaxAgeNs = 1000000;
     enum class Limit { None, Count, Age };
+    explicit constexpr EopBatchPolicy(bool xclipse=false) noexcept
+        : max_events_(xclipse ? XclipseMaxEvents : MaxEvents),
+          max_age_ns_(xclipse ? XclipseMaxAgeNs : MaxAgeNs) {}
     Limit ObserveLimit(std::uint64_t tick, std::uint64_t now_ns) noexcept {
         if (tick != tick_ || count_ == 0 || now_ns < first_ns_) {
             tick_ = tick;
@@ -18,8 +23,8 @@ public:
             first_ns_ = now_ns;
         }
         ++count_;
-        const auto limit = now_ns - first_ns_ >= MaxAgeNs ? Limit::Age :
-                           count_ >= MaxEvents ? Limit::Count : Limit::None;
+        const auto limit = now_ns - first_ns_ >= max_age_ns_ ? Limit::Age :
+                           count_ >= max_events_ ? Limit::Count : Limit::None;
         if (limit != Limit::None) count_ = 0;
         return limit;
     }
@@ -27,6 +32,8 @@ public:
         return ObserveLimit(tick,now_ns) != Limit::None;
     }
 private:
+    std::uint32_t max_events_;
+    std::uint64_t max_age_ns_;
     std::uint64_t tick_{}, first_ns_{};
     std::uint32_t count_{};
 };

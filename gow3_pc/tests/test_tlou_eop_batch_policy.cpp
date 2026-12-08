@@ -18,4 +18,14 @@ int main() {
     // Reset safely on a backwards synthetic clock.
     assert(!policy.Observe(5,1));
     assert(policy.Observe(5,350001));
+    EopBatchPolicy wide{true};
+    for(unsigned i=0;i<23;++i) assert(!wide.Observe(1,1000+i*100));
+    assert(wide.ObserveLimit(1,4000)==EopBatchPolicy::Limit::Count);
+    assert(!wide.Observe(2,1000));
+    assert(!wide.Observe(2,999999));
+    assert(wide.ObserveLimit(2,1001000)==EopBatchPolicy::Limit::Age);
+    for(unsigned i=0;i<23;++i) assert(!wide.Observe(3,1000+i*100));
+    assert(!wide.Observe(4,2000)); // explicit submit resets batch
+    assert(!wide.Observe(4,1)); // clock reset
+    assert(wide.ObserveLimit(4,1000001)==EopBatchPolicy::Limit::Age);
 }

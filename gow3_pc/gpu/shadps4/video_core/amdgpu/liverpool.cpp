@@ -37,6 +37,7 @@
 #include "core/platform.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/tlou_eop_batch_policy.h"
+#include "video_core/renderer_vulkan/xclipse_memory_policy.h"
 #include "gow3_write_log.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/amdgpu/pm4_packet_checksum.h"
@@ -925,12 +926,17 @@ static void SubmitDeferredReadbacks(Vulkan::Rasterizer& rasterizer, bool compute
         return !env || std::string_view{env} != "immediate";
     }();
     if (batch) {
+        static const bool wider = [] {
+            const char* opt = std::getenv("GOW3_XCLIPSE_EOP_BATCH");
+            return Vulkan::XclipseMemory::Enabled() && (!opt || opt[0]!='0');
+        }();
         struct State {
+            explicit State(bool wide) : policy(wide) {}
             AmdGpu::Detail::EopBatchPolicy policy;
             u64 eop{}, releases{}, flushes{}, grouped{}, count_flushes{}, age_flushes{};
             std::chrono::steady_clock::time_point report{};
         };
-        static thread_local State state;
+        static thread_local State state{wider};
         const auto now=std::chrono::steady_clock::now();
         const u64 tick=rasterizer.GetRuntime().GetScheduler().CurrentTick();
         const u64 now_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -947,10 +953,11 @@ static void SubmitDeferredReadbacks(Vulkan::Rasterizer& rasterizer, bool compute
         }
         if(state.report.time_since_epoch().count()==0)state.report=now;
         if(now-state.report>=std::chrono::seconds(5)) {
-            std::printf("TLOU EOP batching (5 s): graphics=%llu compute=%llu deferred-immediate-flush=%llu cap-flush=%llu count=%llu age=%llu\n",
+            std::printf("TLOU EOP batching (5 s): graphics=%llu compute=%llu deferred-immediate-flush=%llu cap-flush=%llu count=%llu age=%llu profile=%s\n",
                 (unsigned long long)state.eop,(unsigned long long)state.releases,
                 (unsigned long long)state.grouped,(unsigned long long)state.flushes,
-                (unsigned long long)state.count_flushes,(unsigned long long)state.age_flushes);
+                (unsigned long long)state.count_flushes,(unsigned long long)state.age_flushes,
+                wider ? "xclipse-24/1000us" : "legacy-12/350us");
             state.eop=state.releases=state.grouped=state.flushes=state.count_flushes=state.age_flushes=0;
             state.report=now;
         }
