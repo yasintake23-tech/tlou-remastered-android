@@ -19,6 +19,10 @@ static inline int gow3_movie_can_scale_in_place(uint32_t src_width, uint32_t src
            scaled_bytes != 0 && scaled_bytes <= guest_capacity;
 }
 
+// Publish a successfully decoded picture even when scaling is disabled.
+void gow3_movie_note_decoded_frame(void);
+int gow3_movie_recently_decoded(void);
+
 // Returns 1 iff a resized NV12 frame was generated for the supplied decoded 1080p
 // source. Otherwise guest video continues using its native data.
 // src_uv is the INTERLEAVED UV plane, not separate U and V planes.

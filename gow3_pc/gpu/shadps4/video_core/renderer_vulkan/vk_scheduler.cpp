@@ -948,7 +948,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     // past the end of the array inside the Vulkan driver (undefined behavior).
     static constexpr std::array<vk::PipelineStageFlags, 4> wait_stage_masks = {
         vk::PipelineStageFlagBits::eAllCommands,
-        vk::PipelineStageFlagBits::eColorAttachmentOutput,
+        vk::PipelineStageFlagBits::eAllCommands, // frame-ready can guard transfer or compute, not just color
         vk::PipelineStageFlagBits::eAllCommands,
         vk::PipelineStageFlagBits::eAllCommands,
     };

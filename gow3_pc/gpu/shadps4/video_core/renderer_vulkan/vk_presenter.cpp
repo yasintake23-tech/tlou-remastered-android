@@ -1027,16 +1027,18 @@ void Presenter::GenerateIntermediate(Frame& current) {
     barrier(current.image,L::eTransferSrcOptimal,L::eGeneral,A::eTransferRead,A::eMemoryRead);
     barrier(history.image,L::eTransferDstOptimal,L::eGeneral,A::eTransferWrite,A::eShaderRead);
     interpolation_valid=true;
-    generated.ready_semaphore=scheduler.GetWorkSemaphore()->Handle();
-    generated.ready_tick=scheduler.CurrentTick();
-    SubmitInfo submit{};
-    submit.AddWait(current.ready_semaphore,current.ready_tick);
-    scheduler.Flush(submit);
-    if (make) {
-        // FIFO hands both frames to Android in order. This is not a guest
-        // frame, and does not enter the normal reusable frame pool.
-        Present(&generated,true,false,false);
+    // Record interpolation and its AHB blit in one submission. The generated
+    // frame depends on the original draw timeline, not its own unsignalled tick.
+    // On a lost surface the nested Present may skip; flush the recorded history
+    // with the original wait before the real frame can be returned to the pool.
+    generated.ready_semaphore=current.ready_semaphore;
+    generated.ready_tick=current.ready_tick;
+    if (make && Present(&generated,true,false,false)) {
         ++interpolation_generated;
+    } else {
+        SubmitInfo submit{};
+        submit.AddWait(current.ready_semaphore,current.ready_tick);
+        scheduler.Flush(submit);
     }
     if (now-interpolation_report>=std::chrono::seconds(5)) {
         interpolation_report=now;
@@ -1048,7 +1050,7 @@ void Presenter::GenerateIntermediate(Frame& current) {
 #endif
 }
 
-void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame,
+bool Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame,
                         bool allow_interpolation) {
     // Free the frame for reuse
     const auto free_frame = [&] {
@@ -1064,7 +1066,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame,
     // presenting until the window is restored.
     if (window.GetWidth() == 0 || window.GetHeight() == 0) {
         free_frame();
-        return;
+        return false;
     }
 
     // Recreate the swapchain if the window was resized.
@@ -1083,7 +1085,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame,
             // User resizes the window too fast and GPU can't keep up. Skip this frame.
             LOG_WARNING(Render_Vulkan, "Skipping frame!");
             free_frame();
-            return;
+            return false;
         }
     }
 
@@ -1259,6 +1261,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame,
     if (!is_reusing_frame && is_game_frame) {
         DebugState.IncFlipFrameNum();
     }
+    return true;
 }
 
 Frame* Presenter::GetRenderFrame() {

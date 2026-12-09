@@ -5,6 +5,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -378,8 +379,10 @@ extern "C" int gow3_movie_scale_nv12(
     converter.output.resize(static_cast<std::size_t>(bytes));
     std::uint8_t* y_out = converter.output.data();
     std::uint8_t* uv_out = y_out + std::uint64_t(pitch) * rows;
-    std::memset(y_out, 16, std::uint64_t(pitch) * rows);
-    std::memset(uv_out, 128, std::uint64_t(chroma_pitch) * rows / 2);
+    // The scaler writes every visible byte. Only padded columns need initialization;
+    // padded rows are replicated below. Avoid two full-frame memory passes at 720p.
+    if (pitch != width) std::memset(y_out, 16, std::uint64_t(pitch) * rows);
+    if (chroma_pitch != width) std::memset(uv_out, 128, std::uint64_t(chroma_pitch) * rows / 2);
 
     const std::uint8_t* src[4] = {src_y, src_uv, nullptr, nullptr};
     const int src_stride[4] = {src_y_stride, src_uv_stride, 0, 0};
@@ -424,4 +427,19 @@ extern "C" int gow3_movie_scale_nv12(
         std::fflush(stdout);
     }
     return 1;
+}
+
+namespace {
+std::atomic<std::int64_t> tlou_movie_last_ns{0};
+std::int64_t tlou_movie_now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}
+extern "C" void gow3_movie_note_decoded_frame(void) {
+    tlou_movie_last_ns.store(tlou_movie_now_ns(), std::memory_order_relaxed);
+}
+extern "C" int gow3_movie_recently_decoded(void) {
+    const auto last=tlou_movie_last_ns.load(std::memory_order_relaxed);
+    return last && tlou_movie_now_ns()-last < 1500000000LL;
 }

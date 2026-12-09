@@ -26,6 +26,7 @@
 #include "gow3_toggles.h"
 #include "gow3_settings.h"
 #include "gow3_graphics.h"
+#include "gow3_movie_bridge.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "common/debug.h"
 #include "common/thread.h"
@@ -416,7 +417,7 @@ void VideoOutDriver::Flip(const Request& req) {
         const auto now_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
         const auto movie_ns=Videodec2::last_movie_frame_ns.load(std::memory_order_relaxed);
-        const bool movie=movie_ns && now_ns-movie_ns<300'000'000;
+        const bool movie=gow3_movie_recently_decoded() || (movie_ns && now_ns-movie_ns<300'000'000);
         presenter->Present(frame,false,true,!movie && !Vulkan::FrameCapture::Active());
     });
     Vulkan::FrameCapture::OnFlip(req.index >= 0 ? req.port->buffer_slots[req.index].address_left
@@ -984,7 +985,7 @@ namespace {
 /// A movie frame was decoded in the last 300 ms: a prerecorded cutscene is playing.
 bool MovieActive(std::chrono::steady_clock::time_point now) {
     const s64 last = Videodec2::last_movie_frame_ns.load(std::memory_order_relaxed);
-    return last && now.time_since_epoch().count() - last < 300'000'000;
+    return gow3_movie_recently_decoded() || (last && now.time_since_epoch().count() - last < 300'000'000);
 }
 } // namespace
 
@@ -1178,12 +1179,12 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         // Check if it's time to take a request.
         auto& vblank_status = main_port.vblank_status;
         const auto now = std::chrono::steady_clock::now();
-        const bool movie = fast_vblank && MovieActive(now);
+        const bool movie = MovieActive(now);
         if (movie != movie_shown) {
             movie_shown = movie;
             std::printf("VideoOut: %s\n", movie ? "movie playing, 60 Hz vblank" : "movie ended");
         }
-        if (movie) {
+        if (movie && fast_vblank) {
             if (now + vblank_period / 2 < next_movie_vblank) {
                 timer.End();
                 continue;

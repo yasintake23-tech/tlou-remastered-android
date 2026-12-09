@@ -168,6 +168,7 @@ static int32_t picture(Decoder *d, FrameBuffer *buffer, PictureInfo *info) {
             printf("Runtime: Videodec2 frame %ux%u pitch %u rows %u into %p (buffer %llu bytes)\n",
                    width, height, pitch, rows, (void *)luma, (unsigned long long)buffer->frame_buffer_size);
     }
+    gow3_movie_note_decoded_frame();
     info->is_valid=1; info->codec_type=0;
     info->frame_width=align(shown_width,16);
     info->frame_pitch=pitch;

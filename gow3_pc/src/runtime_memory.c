@@ -401,7 +401,12 @@ static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, ui
 static int host_unmap(uintptr_t address, uint64_t size) { return munmap((void *)address,size); }
 static int host_protect(uintptr_t address, uint64_t size, int prot) { return mprotect((void *)address,size,prot); }
 static void host_discard(uint64_t phys, uint64_t size) {
-    fallocate(pool_fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,(off_t)phys,(off_t)size);
+    // Retry interrupted hole punching: silently ignoring EINTR leaves pages
+    // resident (and stale) on guest reuse. Retain sparse allocation on success.
+    int result;
+    do { result=fallocate(pool_fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,(off_t)phys,(off_t)size); }
+    while (result<0 && errno==EINTR);
+    if (result<0) memset(backing_base+phys,0,size);
 }
 static int host_commit(uint64_t phys, uint64_t size) { (void)phys; (void)size; return 0; }
 #endif
